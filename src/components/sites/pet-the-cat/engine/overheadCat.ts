@@ -10,6 +10,7 @@ import type { LoadedPhoto } from "./photoLoader";
 import { TailPhoto } from "./tailPhoto";
 import { TailSocket } from "./tailSocket";
 import type {
+  CatStimulus,
   CatTipState,
   CatVertex,
   CoatEdgeProvider,
@@ -669,6 +670,34 @@ export class OverheadCat implements CoatEdgeProvider {
     };
   }
 
+  /** 外部玩具刺激（激光红点/逗猫棒/梳毛刷的专注度、雷达耳、兴奋甩尾与梳毛加成） */
+  stimulus: CatStimulus = {
+    lookU: 0.2,
+    lookV: 0.48,
+    attention: 0,
+    excitement: 0,
+    earBias1: 0,
+    earBias2: 0,
+    pounce: 0,
+    groomBoost: 1,
+  };
+  private smoothLookAngle = 0;
+  private smoothPounce = 0;
+  private smoothEar1 = 0;
+  private smoothEar2 = 0;
+  private excitedTailPhase = 0;
+
+  /** 采样当前猫咪指定 UV 位置的真实毛色 RGB，供梳毛浮毛粒子使用。 */
+  sampleCoatColor(u: number, v: number): string {
+    const { src, sw, sh } = this.surface;
+    if (!src || !sw || !sh) return "rgb(140, 125, 110)";
+    const x = clamp(Math.floor(u * sw), 0, sw - 1);
+    const y = clamp(Math.floor(v * sh), 0, sh - 1);
+    const i = 4 * (y * sw + x);
+    if (src[i + 3] < 40) return "rgb(140, 125, 110)";
+    return `rgb(${src[i]}, ${src[i + 1]}, ${src[i + 2]})`;
+  }
+
   tick(dt: number, input: StrokeInput | null, quiet?: boolean): void {
     const s = this.state;
     const p = input ? clamp(input.pressure || 0) : 0;
@@ -719,15 +748,33 @@ export class OverheadCat implements CoatEdgeProvider {
     spring(s, "bulk", "bulkV", catLoad * p, dt, 2.65, 0.9);
     spring(s, "lift", "liftV", active ? catLoad * smooth(0.19, 0.78, s.held) * Math.sqrt(p) : 0, dt, 2.75, 0.87);
 
-    this.time += dt * (quiet ? 0.45 : 1);
+    this.time += dt * (quiet ? 0.45 : 1 + 0.32 * this.stimulus.excitement);
     const t = this.time;
+    const stim = this.stimulus;
+    const targetLook =
+      stim.attention > 0.01
+        ? clamp(((stim.lookV - 0.486) / 0.26) * 0.145 * stim.attention, -0.155, 0.155)
+        : 0;
+    this.smoothLookAngle = follow(this.smoothLookAngle, targetLook, dt, 0.11);
+    this.smoothPounce = follow(this.smoothPounce, stim.pounce, dt, 0.12);
+    this.smoothEar1 = follow(this.smoothEar1, stim.earBias1, dt, 0.09);
+    this.smoothEar2 = follow(this.smoothEar2, stim.earBias2, dt, 0.09);
+
     s.breath = Math.sin(t * 1.66 - 0.22) + 0.115 * Math.sin(t * 3.32 - 0.51);
     const flick = Math.max(0, Math.sin(t * 1.018 - 0.71)) ** 36;
-    s.earTurn1 = 0.2 * flick + 0.18 * s.head * bell((s.x - 0.132) / 0.067, (s.y - 0.33) / 0.11);
+    s.earTurn1 =
+      0.2 * flick +
+      0.18 * s.head * bell((s.x - 0.132) / 0.067, (s.y - 0.33) / 0.11) +
+      this.smoothEar1;
     s.earTurn2 =
       -0.15 * Math.max(0, Math.sin(t * 0.94 - 1.11)) ** 38 -
-      0.15 * s.head * bell((s.x - 0.123) / 0.07, (s.y - 0.61) / 0.1);
-    s.headAngle = 0.044 * s.head * clamp((s.y - 0.486) / 0.104, -1, 1) + s.shoulderY * 0.67 + 0.004 * s.breath;
+      0.15 * s.head * bell((s.x - 0.123) / 0.07, (s.y - 0.61) / 0.1) +
+      this.smoothEar2;
+    s.headAngle =
+      0.044 * s.head * clamp((s.y - 0.486) / 0.104, -1, 1) +
+      s.shoulderY * 0.67 +
+      0.004 * s.breath +
+      this.smoothLookAngle;
     s.headC = Math.cos(s.headAngle) - 1;
     s.headS = Math.sin(s.headAngle);
     const grainY = clamp((s.y - 0.47) * 2.1, -0.46, 0.46);
@@ -738,6 +785,7 @@ export class OverheadCat implements CoatEdgeProvider {
   tailMoving(dt: number): boolean {
     const t = this.tail;
     const g = this.gesture;
+    if (this.stimulus.excitement > 0.08) return true;
     if (t.releaseAngles) return t.curlDuration > 0 || t.readyToCurl(dt);
     return g.age < g.duration + g.delay;
   }
@@ -745,6 +793,10 @@ export class OverheadCat implements CoatEdgeProvider {
   tailPose(dt: number, quiet = false): void {
     const tail = this.tail;
     const g = this.gesture;
+    const exc = this.stimulus.excitement;
+    if (exc > 0.05) {
+      this.excitedTailPhase += dt * (4.2 + 3.8 * exc);
+    }
     if (tail.readyToCurl(dt)) {
       const immediate = tail.curlDelay === 0;
       g.count++;
@@ -768,17 +820,27 @@ export class OverheadCat implements CoatEdgeProvider {
     }
     if (g.age < g.duration + g.delay) g.age += dt * (quiet && !g.beats ? 0.45 : 1);
     tail.update(dt, (k, base, rest) => {
+      let angle = base;
       const age = g.age - k * g.delay;
-      if (age <= 0 || age >= g.duration) return base;
-      if (g.beats) {
-        const lift = swishAt(g.beats, age) * smooth(0.025, 0.34, k);
-        const opposite = (tail.restsAbove ? 1 : -1) * (0.24 + (0.61 + 0.15 * k) * rest);
-        return base + (opposite - base) * lift;
+      if (age > 0 && age < g.duration) {
+        if (g.beats) {
+          const lift = swishAt(g.beats, age) * smooth(0.025, 0.34, k);
+          const opposite = (tail.restsAbove ? 1 : -1) * (0.24 + (0.61 + 0.15 * k) * rest);
+          angle = base + (opposite - base) * lift;
+        } else {
+          const f = clamp(age / g.duration);
+          const wave = Math.sin(f * Math.PI) ** 2;
+          const turnVal = (g.turn + g.second * Math.sin(f * 2 * Math.PI) + 0.1 * this.state.tail) * wave;
+          angle = base + (tail.restsAbove ? -turnVal : turnVal) * smooth(0.015, 0.945, k);
+        }
       }
-      const f = clamp(age / g.duration);
-      const wave = Math.sin(f * Math.PI) ** 2;
-      const turnVal = (g.turn + g.second * Math.sin(f * 2 * Math.PI) + 0.1 * this.state.tail) * wave;
-      return base + (tail.restsAbove ? -turnVal : turnVal) * smooth(0.015, 0.945, k);
+      // 逗猫棒或激光红点激发的兴奋甩尾波纹（从尾根向尾尖传递）
+      if (exc > 0.05) {
+        const wave = Math.sin(this.excitedTailPhase - k * 2.55);
+        const tipAmp = 0.36 * exc * smooth(0.08, 0.88, k);
+        angle += wave * tipAmp;
+      }
+      return angle;
     });
   }
 
@@ -786,7 +848,8 @@ export class OverheadCat implements CoatEdgeProvider {
     const s = this.state;
     const rx = v.x - 0.269;
     const ry = (v.y - 0.484) * METRIC;
-    let dx = v.head * (rx * s.headC - ry * s.headS - 0.0015 * s.head);
+    const pounceShift = -0.0085 * this.smoothPounce;
+    let dx = v.head * (rx * s.headC - ry * s.headS - 0.0015 * s.head + pounceShift);
     let dy = v.head * ((rx * s.headS + ry * s.headC) / METRIC - 0.0014 * s.head);
     dx += (v.ear1 * (0.406 - v.y) * s.earTurn1 + v.ear2 * (0.552 - v.y) * s.earTurn2) * METRIC;
     dy += (v.ear1 * (v.x - 0.171) * s.earTurn1 + v.ear2 * (v.x - 0.161) * s.earTurn2) / METRIC;
@@ -859,10 +922,11 @@ export class OverheadCat implements CoatEdgeProvider {
 
   private furMesh(input: StrokeInput | null, dt: number): boolean {
     const s = this.state;
-    const fade = Math.exp(-dt / 0.84);
-    const relax = Math.exp(-dt / this.combRelax);
+    const boost = this.stimulus.groomBoost;
+    const fade = Math.exp(-dt / (0.84 * (boost > 1 ? 1.55 : 1)));
+    const relax = Math.exp(-dt / (this.combRelax * (boost > 1 ? 1.6 : 1)));
     const o = this.out;
-    const deposit = -Math.expm1(-dt * (13 + 15 * s.glide));
+    const deposit = -Math.expm1(-dt * (13 + 15 * s.glide) * boost);
     const settling = Math.exp(-dt / (this.longCoat ? 1.95 : 0.92));
     const bodyStroke = Boolean(input && input.zone !== "tail");
     const grainY = clamp((s.y - 0.48) * 3.5, -1, 1);

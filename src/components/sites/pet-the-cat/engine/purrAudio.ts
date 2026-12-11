@@ -138,6 +138,27 @@ export class PurrAudio {
     }
   }
 
+  /** 轻摇羽毛逗猫棒时触发清脆微弱的小铜铃音（仅在呼噜声开启时发声）。 */
+  playBellChime(intensity: number): void {
+    if (!this.enabled || !this.context || document.hidden) return;
+    const ctx = this.context;
+    const now = ctx.currentTime;
+    const vol = Math.min(0.08, Math.max(0.012, intensity * 0.065));
+    const freqs = [2480, 3720];
+    for (let i = 0; i < freqs.length; i++) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freqs[i] * (0.98 + Math.random() * 0.04), now);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(vol / (i + 1), now + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24 - i * 0.06);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.26);
+    }
+  }
+
   /** 显式释放音频节点与 AudioContext 资源。 */
   destroy(): void {
     this.enabled = false;

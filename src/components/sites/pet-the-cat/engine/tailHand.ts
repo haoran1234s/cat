@@ -247,6 +247,8 @@ export class TailHand implements ProjectableHand {
     ctx.restore();
   }
 
+  fastMode = false;
+
   private drawSpan(ctx: CanvasRenderingContext2D, row: number, start: number, end: number): void {
     if (!this.photo) return;
     const xy = this.xy;
@@ -265,7 +267,7 @@ export class TailHand implements ProjectableHand {
     const d = (xy[C + 1] - xy[A + 1] + xy[D + 1] - xy[B + 1]) / (2 * h);
     const ax = (xy[A] + xy[B] + xy[C] + xy[D]) * 0.25 - (m * w + b * h) * 0.5;
     const ay = (xy[A + 1] + xy[B + 1] + xy[C + 1] + xy[D + 1]) * 0.25 - (n * w + d * h) * 0.5;
-    const tolerance = 0.18 / this.dpr;
+    const tolerance = (this.fastMode ? 0.85 : 0.18) / this.dpr;
 
     for (let col = start; col <= end; col++) {
       const i = A + (col - start) * 2;

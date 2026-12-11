@@ -56,6 +56,22 @@ export function PetTheCatIcons() {
       <symbol id="reload" viewBox="0 0 24 24">
         <path d="M20 10a8 8 0 1 0-1.5 7M20 4v6h-6" />
       </symbol>
+      <symbol id="toy-hand" viewBox="0 0 24 24">
+        <path d="M18 11V6a1.5 1.5 0 0 0-3 0v4M15 10V4.5a1.5 1.5 0 0 0-3 0V10M12 10V5.5a1.5 1.5 0 0 0-3 0V12M9 12.5 7.4 10.9a1.5 1.5 0 1 0-2.1 2.1l4.4 5.2A5.5 5.5 0 0 0 13.9 20h1.6a4.5 4.5 0 0 0 4.5-4.5V9.5a1.5 1.5 0 0 0-3 0" />
+      </symbol>
+      <symbol id="toy-laser" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="2.6" fill="currentColor" stroke="none" />
+        <circle cx="12" cy="12" r="6.2" />
+        <path d="M12 2.5v2.2m0 14.6v2.2M2.5 12h2.2m14.6 0h2.2" />
+      </symbol>
+      <symbol id="toy-feather" viewBox="0 0 24 24">
+        <path d="M4 20 15.5 8.5M14.5 9.5c.8-3.3 3.4-5.4 6-5.7-.3 2.6-2.4 5.2-5.7 6" />
+        <path d="M11 13c-.8-2.2-.3-4.6 1.6-6.2M14.5 13.8c2-.2 3.8-1.4 4.7-3.1" />
+      </symbol>
+      <symbol id="toy-brush" viewBox="0 0 24 24">
+        <ellipse cx="14.2" cy="9.8" rx="4.4" ry="6.2" transform="rotate(42 14.2 9.8)" />
+        <path d="m10 14-5.2 5.2M12.2 7.8l4 4M14.5 6.2l3.3 3.3" />
+      </symbol>
     </svg>
   );
 }

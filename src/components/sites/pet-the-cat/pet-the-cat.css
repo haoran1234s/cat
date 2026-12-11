@@ -95,6 +95,7 @@ button:focus-visible,
   border-radius: clamp(12px, 1.32vw, 25px);
   background: var(--cloth);
   touch-action: none;
+  overscroll-behavior: none;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -115,8 +116,18 @@ button:focus-visible,
   cursor: default;
 }
 
-#stage[data-pressed="true"] {
+#stage[data-pressed="true"],
+#stage[data-toy="laser"][data-over="true"],
+#stage[data-toy="brush"][data-over="true"] {
   cursor: none;
+}
+
+#stage[data-toy="feather"][data-over="true"] {
+  cursor: grab;
+}
+
+#stage[data-toy="feather"][data-pressed="true"] {
+  cursor: grabbing;
 }
 
 #retry {
@@ -251,6 +262,44 @@ button:focus-visible,
   flex: none;
 }
 
+.controls-row {
+  display: contents;
+}
+
+.toybox {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--control);
+  box-shadow: inset 0 0 0 1px var(--edge);
+}
+
+.toy-button {
+  width: 38px;
+  height: 38px;
+  padding: 8px;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.toy-button svg {
+  width: 21px;
+  height: 21px;
+}
+
+.toy-button[aria-pressed="true"] {
+  background-color: var(--ink);
+  color: var(--paper);
+}
+
+@media (hover: hover) {
+  .toy-button[aria-pressed="true"]:hover {
+    background-color: var(--ink);
+  }
+}
+
 .icon-button {
   width: 44px;
   height: 44px;
@@ -360,23 +409,93 @@ button:focus-visible,
   }
 }
 
+/* 移动端竖屏沉浸式优化：更大互动舞台 + 单行横滑选猫 + 底部双区单手控制栏（桌面端保持原版 1:1） */
 @media (max-width: 525px) and (orientation: portrait) {
-  .toolbar {
+  main {
+    min-height: 100dvh;
+    display: flex;
     flex-direction: column;
-    justify-content: center;
-    gap: 2px;
+    justify-content: space-between;
+    padding-top: max(10px, env(safe-area-inset-top));
+    padding-bottom: max(10px, env(safe-area-inset-bottom));
   }
 
-  .choices {
-    gap: 4px;
+  #viewer:not(.landscape) {
+    width: 100%;
+    max-width: none;
+    margin: 0 auto;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 10px;
+  }
+
+  #viewer:not(.landscape) #stage {
+    flex: 1;
+    width: 100%;
+    aspect-ratio: auto;
+    min-height: 300px;
+    max-height: calc(100dvh - 184px);
+    border-radius: 18px;
+  }
+
+  #viewer:not(.landscape) .toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: center;
+    gap: 10px;
+    padding: 2px 0 0;
   }
 
   #viewer:not(.landscape) .choices {
-    max-width: min(100%, 316px);
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    gap: 8px;
+    padding: 3px 2px 4px;
+    scroll-snap-type: x proximity;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  #viewer:not(.landscape) .choices::-webkit-scrollbar {
+    display: none;
   }
 
   #viewer:not(.landscape) .choices button {
-    --size: clamp(52px, 15vw, 60px);
+    flex: none;
+    --size: 52px;
+    scroll-snap-align: center;
+  }
+
+  #viewer:not(.landscape) .controls-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    gap: 6px;
+  }
+
+  #viewer:not(.landscape) .toybox {
+    gap: 2px;
+    padding: 3px;
+  }
+
+  #viewer:not(.landscape) .toy-button {
+    width: 40px;
+    height: 40px;
+    padding: 9px;
+  }
+
+  #viewer:not(.landscape) .tools {
+    margin-inline-start: 0;
+  }
+
+  .profile {
+    padding-top: 4px;
   }
 }
 
@@ -418,15 +537,21 @@ button:focus-visible,
 
 @media (orientation: landscape) and (max-height: 540px) {
   .choices button {
-    --size: clamp(26px, calc((100vw - 202px) / 14), 48px);
+    --size: clamp(26px, calc((100vw - 360px) / 14), 48px);
   }
 
   .choices {
-    gap: clamp(2px, calc(3vw - 15px), 4px);
+    gap: clamp(2px, calc(2.4vw - 12px), 4px);
+  }
+
+  .toy-button {
+    width: 34px;
+    height: 34px;
+    padding: 7px;
   }
 
   .toolbar {
-    column-gap: 4px;
+    column-gap: 6px;
   }
 
   #viewer:not(.landscape):not(.is-full):not(:fullscreen) .toolbar {
@@ -457,24 +582,32 @@ button:focus-visible,
 .landscape .toolbar {
   flex-flow: row nowrap;
   justify-content: space-between;
-  gap: 4px;
+  gap: 6px;
   padding: 4px 0 0;
 }
 
 .landscape .choices {
-  gap: clamp(2px, calc(3vmax - 15px), 4px);
+  gap: clamp(2px, calc(2.4vmax - 12px), 4px);
 }
 
 .landscape .choices button {
-  --size: clamp(26px, calc((100vmax - 202px) / 14), 48px);
+  --size: clamp(24px, calc((100vmax - 360px) / 14), 46px);
 }
 
-@media (orientation: portrait) {
+.landscape .toy-button {
+  width: 34px;
+  height: 34px;
+  padding: 7px;
+}
+
+@media (min-width: 526px) and (orientation: portrait) {
   #viewer:not(.landscape) .toolbar,
   #viewer:not(.landscape) .choices {
     flex-wrap: wrap;
   }
+}
 
+@media (orientation: portrait) {
   #viewer.landscape {
     width: 100vh;
     width: 100dvh;
@@ -584,14 +717,18 @@ button:focus-visible,
 }
 
 @media (min-width: 526px) {
-  .tools {
+  .toybox {
     margin-inline-start: auto;
+  }
+
+  .tools {
+    margin-inline-start: 4px;
   }
 }
 
 @media (max-width: 525px) and (orientation: portrait) {
   #viewer:not(.landscape) #proportions-panel {
-    right: 50%;
-    transform: translateX(50%);
+    right: 0;
+    transform: none;
   }
 }

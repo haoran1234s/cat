@@ -3,8 +3,22 @@
 import { useEffect, useRef, type CSSProperties } from "react";
 import { CAT_BREEDS } from "./data/cats";
 import { PetTheCatSimulator } from "./engine/simulatorController";
+import type { ToyId } from "./engine/types";
 import { PetTheCatIcons } from "./PetTheCatIcons";
 import "./pet-the-cat.css";
+
+interface ToyOption {
+  id: ToyId;
+  label: string;
+  icon: string;
+}
+
+const TOY_OPTIONS: readonly ToyOption[] = [
+  { id: "hand", label: "手で撫でる", icon: "#toy-hand" },
+  { id: "laser", label: "レーザーポインター", icon: "#toy-laser" },
+  { id: "feather", label: "猫じゃらし", icon: "#toy-feather" },
+  { id: "brush", label: "グルーミングブラシ", icon: "#toy-brush" },
+];
 
 type SwatchCssVars = CSSProperties & Record<`--swatch-${string}`, string>;
 
@@ -37,6 +51,7 @@ export function PetTheCatPage() {
   const catWidthRef = useRef<HTMLInputElement>(null);
   const noticeRef = useRef<HTMLParagraphElement>(null);
   const choicesGroupRef = useRef<HTMLDivElement>(null);
+  const toyboxRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const viewer = viewerRef.current;
@@ -52,6 +67,7 @@ export function PetTheCatPage() {
     const catWidthInput = catWidthRef.current;
     const notice = noticeRef.current;
     const choicesGroup = choicesGroupRef.current;
+    const toybox = toyboxRef.current;
 
     if (
       !viewer ||
@@ -66,13 +82,17 @@ export function PetTheCatPage() {
       !catSizeInput ||
       !catWidthInput ||
       !notice ||
-      !choicesGroup
+      !choicesGroup ||
+      !toybox
     ) {
       return;
     }
 
     const choiceButtons = Array.from(
       choicesGroup.querySelectorAll<HTMLButtonElement>("button[data-cat]")
+    );
+    const toyButtons = Array.from(
+      toybox.querySelectorAll<HTMLButtonElement>("button[data-toy]")
     );
 
     const simulator = new PetTheCatSimulator({
@@ -89,6 +109,7 @@ export function PetTheCatPage() {
       catWidthInput,
       notice,
       choiceButtons,
+      toyButtons,
     });
 
     return () => {
@@ -157,7 +178,26 @@ export function PetTheCatPage() {
               ))}
             </div>
 
-            <div className="tools">
+            <div className="controls-row">
+              <div className="toybox" ref={toyboxRef} role="group" aria-label="おもちゃを選ぶ">
+                {TOY_OPTIONS.map((toy) => (
+                  <button
+                    key={toy.id}
+                    type="button"
+                    className="icon-button toy-button"
+                    data-toy={toy.id}
+                    aria-label={toy.label}
+                    aria-pressed={toy.id === "hand"}
+                    title={toy.label}
+                  >
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <use href={toy.icon} />
+                    </svg>
+                  </button>
+                ))}
+              </div>
+
+              <div className="tools">
               <button
                 id="proportions-toggle"
                 ref={proportionsToggleRef}
@@ -256,6 +296,7 @@ export function PetTheCatPage() {
                   <use href="#full" />
                 </svg>
               </button>
+              </div>
             </div>
           </div>
         </section>

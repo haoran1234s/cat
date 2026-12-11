@@ -1,5 +1,6 @@
 /**
- * 手臂袖口底边延展计算与离屏双层柔/紧投影合成器。
+ * 手臂袖口底边延展计算与离屏硬件双线性降采样投影合成器。
+ * 彻底避免每帧调用 CanvasRenderingContext2D.filter="blur(...)" 造成的移动端 CPU 软模糊卡顿。
  */
 
 import type { ProjectableHand, ViewMetrics } from "./types";
@@ -26,21 +27,26 @@ export function sleeveReach(
   return Math.max(0, view.height + 3 - minY);
 }
 
-/** 渲染变形后的手掌层并叠加环境柔影与近触紧影。 */
+/** 渲染变形后的手掌层并通过二次降采样叠加自然柔影与近触紧影（零 ctx.filter 开销）。 */
 export class HandLayer {
   skin: HTMLCanvasElement;
   tint: HTMLCanvasElement;
+  blurBuf: HTMLCanvasElement;
   ink: CanvasRenderingContext2D;
   small: CanvasRenderingContext2D;
+  blurCtx: CanvasRenderingContext2D;
 
   constructor() {
     this.skin = document.createElement("canvas");
     this.tint = document.createElement("canvas");
+    this.blurBuf = document.createElement("canvas");
     const ink = this.skin.getContext("2d");
     const small = this.tint.getContext("2d");
-    if (!ink || !small) throw new Error("2D context unavailable for HandLayer");
+    const blurCtx = this.blurBuf.getContext("2d");
+    if (!ink || !small || !blurCtx) throw new Error("2D context unavailable for HandLayer");
     this.ink = ink;
     this.small = small;
+    this.blurCtx = blurCtx;
   }
 
   draw(
@@ -57,11 +63,15 @@ export class HandLayer {
     if (this.skin.width !== W || this.skin.height !== H) {
       this.skin.width = W;
       this.skin.height = H;
-      this.tint.width = Math.max(1, Math.round(w * 0.34));
-      this.tint.height = Math.max(1, Math.round(h * 0.34));
+      this.tint.width = Math.max(1, Math.round(w * 0.28));
+      this.tint.height = Math.max(1, Math.round(h * 0.28));
+      this.blurBuf.width = Math.max(1, Math.round(w * 0.14));
+      this.blurBuf.height = Math.max(1, Math.round(h * 0.14));
     }
     const g = this.ink;
     const q = this.small;
+    const b = this.blurCtx;
+
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.clearRect(0, 0, W, H);
     g.setTransform(d, 0, 0, d, 0, 0);
@@ -69,12 +79,18 @@ export class HandLayer {
     paint(g);
     g.restore();
 
+    // 两级低分辨率硬件双线性降采样实现自然柔和阴影，替代极慢的 ctx.filter
+    const bw = this.blurBuf.width;
+    const bh = this.blurBuf.height;
+    b.clearRect(0, 0, bw, bh);
+    b.imageSmoothingEnabled = true;
+    b.drawImage(this.skin, 0, 0, bw, bh);
+
     const sw = this.tint.width;
     const sh = this.tint.height;
     q.clearRect(0, 0, sw, sh);
-    q.filter = `blur(${Math.max(0.72, w * 0.0013)}px)`;
-    q.drawImage(this.skin, 0, 0, sw, sh);
-    q.filter = "none";
+    q.imageSmoothingEnabled = true;
+    q.drawImage(this.blurBuf, 0, 0, sw, sh);
     q.globalCompositeOperation = "source-in";
     q.fillStyle = "#37271d";
     q.fillRect(0, 0, sw, sh);

@@ -4,6 +4,27 @@
 
 export type ZoneKind = "head" | "back" | "tail";
 
+/** 互动玩具类型：手掌 / 激光红点 / 羽毛逗猫棒 / 顺毛梳毛刷 */
+export type ToyId = "hand" | "laser" | "feather" | "brush";
+
+/** 外部玩具对猫咪的视觉/触觉刺激状态 */
+export interface CatStimulus {
+  /** 注意力目标坐标（猫体归一化 UV） */
+  lookU: number;
+  lookV: number;
+  /** 专注度 0..1 */
+  attention: number;
+  /** 兴奋度 0..1（驱动尾巴摇摆频率与呼吸节奏） */
+  excitement: number;
+  /** 左/右耳额外雷达旋转角偏置 */
+  earBias1: number;
+  earBias2: number;
+  /** 头部微伏蓄力 0..1 */
+  pounce: number;
+  /** 梳毛增益倍数（默认 1，梳毛刷可提升顺毛光泽与持久度） */
+  groomBoost: number;
+}
+
 export interface PointUV {
   u: number;
   v: number;
