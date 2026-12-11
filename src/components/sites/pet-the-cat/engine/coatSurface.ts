@@ -3,8 +3,26 @@
  * 支持长毛（lockTexture）、短毛（shortCoatTexture）及无毛（仅光泽/位移）三种纤维法线/立毛纹理。
  */
 
+import type { CatTail } from "./catTail";
 import type { LoadedPhoto } from "./photoLoader";
+import type { TailSocket } from "./tailSocket";
 import type { ViewMetrics } from "./types";
+
+const TAIL_PHOTO_WIDTH = 1517;
+const TAIL_STRIP_ORIGIN = 20;
+const TAIL_HALF_WIDTH = 100;
+const TAIL_BAND_HEIGHT = 50;
+
+/** 缓存单只猫的预解析表面数据，支持切回已访问猫种时瞬时恢复。 */
+export interface PreparedSurfaceData {
+  img: LoadedPhoto;
+  sw: number;
+  sh: number;
+  src: Uint8ClampedArray;
+  strand: Uint8Array;
+  locks: Uint8Array | null;
+  coverage: AlphaCoverageMap | null;
+}
 
 function clamp(n: number, a: number, b: number): number {
   return Math.max(a, Math.min(b, n));
@@ -283,28 +301,18 @@ function shortCoatTexture(
   return map;
 }
 
-function createShaderProgram(gl: WebGLRenderingContext): WebGLProgram {
-  const shaders: Array<[number, string]> = [
-    [
-      gl.VERTEX_SHADER,
-      `attribute vec2 texel;attribute vec2 position;attribute vec2 lighting;attribute float lift;
-varying vec2 uv;varying vec2 light;varying float raised;uniform vec4 rectangle;
-void main(){uv=texel;light=lighting;raised=lift;gl_Position=vec4((rectangle.xy+position*rectangle.zw)*vec2(2.,-2.)+vec2(-1.,1.),0.,1.);}`,
-    ],
-    [
-      gl.FRAGMENT_SHADER,
-      `precision mediump float;varying vec2 uv;varying vec2 light;varying float raised;
-uniform sampler2D photo; uniform sampler2D fibres;
-void main(){vec4 fur=texture2D(fibres,uv);
-vec2 offset=(fur.gb-vec2(128./255.))*vec2(.030,.04868)*raised;
-vec4 p=texture2D(photo,uv+offset);float nap=fur.r*2.-1.;
-float ridge=(fur.a-128./255.)*.40*raised;
-vec3 c=p.rgb*(1.+.92*light.x+ridge)+p.a*vec3(1.,.96,.90)*(.073*light.x-.027*light.y+abs(light.y)*(.012+.032*nap)+.015*max(-light.y,0.)*max(nap,0.));
-gl_FragColor=vec4(clamp(c,vec3(0.),vec3(p.a)),p.a);}`,
-    ],
-  ];
+function compileProgram(
+  gl: WebGLRenderingContext,
+  vertSrc: string,
+  fragSrc: string,
+  attribBindings: ReadonlyArray<readonly [number, string]>
+): WebGLProgram {
   const prog = gl.createProgram();
   if (!prog) throw new Error("Failed to create WebGL program");
+  const shaders: Array<[number, string]> = [
+    [gl.VERTEX_SHADER, vertSrc],
+    [gl.FRAGMENT_SHADER, fragSrc],
+  ];
   for (const [type, source] of shaders) {
     const shader = gl.createShader(type);
     if (!shader) throw new Error("Failed to create WebGL shader");
@@ -316,11 +324,51 @@ gl_FragColor=vec4(clamp(c,vec3(0.),vec3(p.a)),p.a);}`,
     gl.attachShader(prog, shader);
     gl.deleteShader(shader);
   }
+  for (const [index, name] of attribBindings) {
+    gl.bindAttribLocation(prog, index, name);
+  }
   gl.linkProgram(prog);
   if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
     throw new Error(gl.getProgramInfoLog(prog) || "WebGL program link failed");
   }
   return prog;
+}
+
+function createShaderProgram(gl: WebGLRenderingContext): WebGLProgram {
+  return compileProgram(
+    gl,
+    `attribute vec2 texel;attribute vec2 position;attribute vec2 lighting;attribute float lift;
+varying vec2 uv;varying vec2 light;varying float raised;uniform vec4 rectangle;
+void main(){uv=texel;light=lighting;raised=lift;gl_Position=vec4((rectangle.xy+position*rectangle.zw)*vec2(2.,-2.)+vec2(-1.,1.),0.,1.);}`,
+    `precision mediump float;varying vec2 uv;varying vec2 light;varying float raised;
+uniform sampler2D photo; uniform sampler2D fibres;
+void main(){vec4 fur=texture2D(fibres,uv);
+vec2 offset=(fur.gb-vec2(128./255.))*vec2(.030,.04868)*raised;
+vec4 p=texture2D(photo,uv+offset);float nap=fur.r*2.-1.;
+float ridge=(fur.a-128./255.)*.40*raised;
+vec3 c=p.rgb*(1.+.92*light.x+ridge)+p.a*vec3(1.,.96,.90)*(.073*light.x-.027*light.y+abs(light.y)*(.012+.032*nap)+.015*max(-light.y,0.)*max(nap,0.));
+gl_FragColor=vec4(clamp(c,vec3(0.),vec3(p.a)),p.a);}`,
+    [
+      [0, "texel"],
+      [1, "position"],
+      [2, "lighting"],
+      [3, "lift"],
+    ]
+  );
+}
+
+function createTailProgram(gl: WebGLRenderingContext): WebGLProgram {
+  return compileProgram(
+    gl,
+    `attribute vec2 aPos;attribute vec2 aUv;varying vec2 vUv;
+void main(){vUv=aUv;gl_Position=vec4(aPos*vec2(2.,-2.)+vec2(-1.,1.),0.,1.);}`,
+    `precision mediump float;varying vec2 vUv;uniform sampler2D tailPhoto;
+void main(){gl_FragColor=texture2D(tailPhoto,vUv);}`,
+    [
+      [0, "aPos"],
+      [1, "aUv"],
+    ]
+  );
 }
 
 /** 猫体曲面渲染器，封装 WebGL 纹理/缓冲和 CPU 2D 软件兜底。 */
@@ -345,11 +393,26 @@ export class CoatSurface {
   coverage: AlphaCoverageMap | null = null;
   stillFrame: StillFrameCache | null = null;
 
+  private bodyProg: WebGLProgram | null = null;
+  private texelBuffer: WebGLBuffer | null = null;
   private xyBuffer: WebGLBuffer | null = null;
   private lightBuffer: WebGLBuffer | null = null;
   private liftBuffer: WebGLBuffer | null = null;
-  private liftLoc = -1;
+  private bodyIdxBuffer: WebGLBuffer | null = null;
   private rectLoc: WebGLUniformLocation | null = null;
+
+  // WebGL 同通道猫尾条带管线（零 CPU 软光栅化、零 putImageData）
+  private tailProg: WebGLProgram | null = null;
+  private tailPosBuffer: WebGLBuffer | null = null;
+  private tailUvBuffer: WebGLBuffer | null = null;
+  private tailIdxBuffer: WebGLBuffer | null = null;
+  private tailPosData: Float32Array | null = null;
+  private tailUvData: Float32Array | null = null;
+  private tailIdxCount = 0;
+  private tailGridCols = 0;
+  private tailGridRows = 0;
+  private tailImage: LoadedPhoto | null = null;
+
   private frame: ImageData | null = null;
   private packed: Uint32Array | null = null;
   private outputStep = 4;
@@ -375,6 +438,7 @@ export class CoatSurface {
       this.lost = false;
       this.initGL();
       if (this.img) this.upload();
+      if (this.tailImage) this.uploadTail(this.tailImage);
     };
 
     this.gl = canvas.getContext("webgl", {
@@ -402,22 +466,20 @@ export class CoatSurface {
     const gl = this.gl;
     if (!gl) return;
     const p = createShaderProgram(gl);
+    this.bodyProg = p;
     gl.useProgram(p);
-    const attr = (name: string, data: Float32Array, mode: number, size = 2): WebGLBuffer | null => {
+    const makeBuf = (data: Float32Array, mode: number): WebGLBuffer | null => {
       const buf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
       gl.bufferData(gl.ARRAY_BUFFER, data, mode);
-      const loc = gl.getAttribLocation(p, name);
-      gl.enableVertexAttribArray(loc);
-      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
       return buf;
     };
-    attr("texel", this.uv, gl.STATIC_DRAW);
-    this.xyBuffer = attr("position", this.uv, gl.DYNAMIC_DRAW);
-    this.lightBuffer = attr("lighting", this.uv, gl.DYNAMIC_DRAW);
-    this.liftBuffer = attr("lift", new Float32Array(this.uv.length / 2), gl.DYNAMIC_DRAW, 1);
-    this.liftLoc = gl.getAttribLocation(p, "lift");
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+    this.texelBuffer = makeBuf(this.uv, gl.STATIC_DRAW);
+    this.xyBuffer = makeBuf(this.uv, gl.DYNAMIC_DRAW);
+    this.lightBuffer = makeBuf(this.uv, gl.DYNAMIC_DRAW);
+    this.liftBuffer = makeBuf(new Float32Array(this.uv.length / 2), gl.DYNAMIC_DRAW);
+    this.bodyIdxBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.bodyIdxBuffer);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, this.idx, gl.STATIC_DRAW);
     this.rectLoc = gl.getUniformLocation(p, "rectangle");
     for (const [i, name] of (["photo", "fibres"] as const).entries()) {
@@ -431,23 +493,72 @@ export class CoatSurface {
         gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE);
       }
     }
+
+    // 初始化同上下文猫尾渲染管线（使用 TEXTURE2）
+    const tp = createTailProgram(gl);
+    this.tailProg = tp;
+    gl.useProgram(tp);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    gl.uniform1i(gl.getUniformLocation(tp, "tailPhoto"), 2);
+    for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) {
+      gl.texParameteri(gl.TEXTURE_2D, k, gl.LINEAR);
+    }
+    for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) {
+      gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE);
+    }
+    this.tailPosBuffer = gl.createBuffer();
+    this.tailUvBuffer = gl.createBuffer();
+    this.tailIdxBuffer = gl.createBuffer();
+    this.tailGridCols = 0;
+    this.tailGridRows = 0;
+
+    gl.useProgram(p);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     gl.clearColor(0, 0, 0, 0);
   }
 
+  /** 将已缓存的猫皮表面数据直接恢复到渲染器并上传纹理（避免切回已浏览猫种时重复像素扫描）。 */
+  applyPrepared(data: PreparedSurfaceData): void {
+    this.img = data.img;
+    this.stillFrame = null;
+    this.sw = data.sw;
+    this.sh = data.sh;
+    this.src = data.src;
+    this.strand = data.strand;
+    this.locks = data.locks;
+    this.coverage = data.coverage;
+    if (this.gl) {
+      if (!this.lost) this.upload();
+    } else {
+      this.frame = null;
+    }
+  }
+
+  /** 上传猫尾纹理到 TEXTURE2，供同通道 WebGL 渲染使用。 */
+  uploadTail(img: LoadedPhoto): void {
+    this.tailImage = img;
+    const gl = this.gl;
+    if (!gl || this.lost) return;
+    gl.activeTexture(gl.TEXTURE2);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+  }
+
   setImage(
     img: LoadedPhoto,
     rasterWidth: number,
     longCoat: boolean,
-    shortCoat = false
-  ): void {
+    shortCoat = false,
+    glAnalysisWidth = 970
+  ): PreparedSurfaceData {
     this.img = img;
     this.stillFrame = null;
     const imgW = img instanceof HTMLImageElement ? img.naturalWidth || img.width : img.width;
     const imgH = img instanceof HTMLImageElement ? img.naturalHeight || img.height : img.height;
-    const w = (this.sw = Math.min(imgW, this.gl ? 970 : rasterWidth));
+    const w = (this.sw = Math.min(imgW, this.gl ? glAnalysisWidth : rasterWidth));
     const h = (this.sh = Math.round((w * imgH) / imgW));
     const canvas = document.createElement("canvas");
     canvas.width = w;
@@ -477,11 +588,21 @@ export class CoatSurface {
       this.locks = longCoat ? lockTexture(data, luma, strand, w, h) : null;
     }
     if (this.gl) {
+      this.coverage = null;
       if (!this.lost) this.upload();
     } else {
       this.coverage = alphaCoverage(data, w, h);
       this.frame = null;
     }
+    return {
+      img,
+      sw: this.sw,
+      sh: this.sh,
+      src: this.src,
+      strand: this.strand,
+      locks: this.locks,
+      coverage: this.coverage,
+    };
   }
 
   resizeOutput(displayWidth: number): void {
@@ -519,12 +640,6 @@ export class CoatSurface {
       gl.UNSIGNED_BYTE,
       this.locks || this.strand
     );
-    if (this.locks) {
-      gl.enableVertexAttribArray(this.liftLoc);
-    } else {
-      gl.disableVertexAttribArray(this.liftLoc);
-      gl.vertexAttrib1f(this.liftLoc, 0);
-    }
   }
 
   bodyMatches(
@@ -567,13 +682,131 @@ export class CoatSurface {
     return false;
   }
 
+  private drawTailGL(
+    gl: WebGLRenderingContext,
+    view: ViewMetrics,
+    tail: CatTail,
+    socket: TailSocket
+  ): void {
+    const photo = tail.image;
+    if (!photo || !this.tailProg || !this.tailPosBuffer || !this.tailUvBuffer || !this.tailIdxBuffer) {
+      return;
+    }
+    const nodes = tail.nodes;
+    const cols = nodes.length + 2;
+    const photoW = photo instanceof HTMLImageElement ? photo.naturalWidth || photo.width : photo.width;
+    const photoH = photo instanceof HTMLImageElement ? photo.naturalHeight || photo.height : photo.height;
+    const rows = Math.floor(photoH / TAIL_BAND_HEIGHT) + 1;
+
+    if (cols !== this.tailGridCols || rows !== this.tailGridRows || !this.tailPosData || !this.tailUvData) {
+      this.tailGridCols = cols;
+      this.tailGridRows = rows;
+      const vertCount = cols * rows;
+      this.tailPosData = new Float32Array(vertCount * 2);
+      this.tailUvData = new Float32Array(vertCount * 2);
+      const quadCount = (cols - 1) * (rows - 1);
+      const indices = new Uint16Array(quadCount * 6);
+      let k = 0;
+      for (let j = 0; j < cols - 1; j++) {
+        const baseA = j * rows;
+        const baseB = (j + 1) * rows;
+        for (let r = 0; r < rows - 1; r++) {
+          const a0 = baseA + r;
+          const a1 = baseA + r + 1;
+          const b0 = baseB + r;
+          const b1 = baseB + r + 1;
+          indices[k++] = a0;
+          indices[k++] = b0;
+          indices[k++] = a1;
+          indices[k++] = a1;
+          indices[k++] = b0;
+          indices[k++] = b1;
+        }
+      }
+      this.tailIdxCount = indices.length;
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.tailIdxBuffer);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.tailPosBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, this.tailPosData, gl.DYNAMIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.tailUvBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, this.tailUvData, gl.DYNAMIC_DRAW);
+    }
+
+    const pos = this.tailPosData;
+    const uv = this.tailUvData;
+    const invW = 1 / view.width;
+    const invH = 1 / view.height;
+    const invPhotoW = 1 / photoW;
+    const invPhotoH = 1 / photoH;
+    const vx = view.x;
+    const vy = view.y;
+    const vw = view.w;
+
+    let ptr = 0;
+    for (let j = -1; j <= nodes.length; j++) {
+      const i = Math.max(0, Math.min(nodes.length - 1, j));
+      const n = nodes[i];
+      const a = nodes[Math.max(0, i - 1)];
+      const b = nodes[Math.min(nodes.length - 1, i + 1)];
+      const dx = b.u - a.u;
+      const dy = b.v - a.v;
+      const length = Math.hypot(dx, dy) || 1;
+      const tx = dx / length;
+      const ty = dy / length;
+      const S = TAIL_STRIP_ORIGIN + n.arc * TAIL_PHOTO_WIDTH;
+      const s = j < 0 ? 0 : j === nodes.length ? photoW : S;
+      const ext = (s - S) / TAIL_PHOTO_WIDTH;
+      const x = n.u + ext * tx;
+      const y = n.v + ext * ty;
+      const texU = s * invPhotoW;
+      const seated = n.arc < 0.095;
+
+      for (let r = 0; r < rows; r++) {
+        const t = r * TAIL_BAND_HEIGHT;
+        const across = (t - TAIL_HALF_WIDTH) / TAIL_PHOTO_WIDTH;
+        const d = across * n.widthScale;
+        const nap = n.furTravel * Math.min(1, Math.abs(across) / n.r);
+        const px = x - d * ty + nap * tx;
+        const py = y + d * tx + nap * ty;
+        let u = px;
+        let v = py;
+        if (seated) {
+          const out = socket.seat(i, across, ext, px, py);
+          u = out[0];
+          v = out[1];
+        }
+        pos[ptr] = (vx + u * vw) * invW;
+        pos[ptr + 1] = (vy + v * vw) * invH;
+        uv[ptr] = texU;
+        uv[ptr + 1] = t * invPhotoH;
+        ptr += 2;
+      }
+    }
+
+    gl.useProgram(this.tailProg);
+    gl.disableVertexAttribArray(2);
+    gl.disableVertexAttribArray(3);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.tailPosBuffer);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, pos);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.tailUvBuffer);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, uv);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.tailIdxBuffer);
+    gl.drawElements(gl.TRIANGLES, this.tailIdxCount, gl.UNSIGNED_SHORT, 0);
+  }
+
   draw(
     view: ViewMetrics,
     xy: Float32Array,
     light: Float32Array,
     lift: Float32Array,
     hasRaised = true,
-    tailOnly = false
+    tailOnly = false,
+    tail?: CatTail,
+    socket?: TailSocket
   ): void {
     if (!this.img || this.lost || !view.width || !view.height) return;
     const { width, height, x = 0, y = 0, w = width, h = height } = view;
@@ -586,17 +819,40 @@ export class CoatSurface {
       canvas.height = th;
     }
     const gl = this.gl;
-    if (gl) {
+    if (gl && this.bodyProg) {
       gl.viewport(0, 0, tw, th);
       gl.clear(gl.COLOR_BUFFER_BIT);
+
+      // 先在同一 WebGL 帧缓冲绘制猫尾条带，再叠加猫身网格（彻底消除 2D 软光栅与中转层拷贝）
+      if (tail && socket) {
+        this.drawTailGL(gl, view, tail, socket);
+      }
+
+      gl.useProgram(this.bodyProg);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.texelBuffer);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
       gl.bindBuffer(gl.ARRAY_BUFFER, this.xyBuffer);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, xy);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 0, 0);
+
       gl.bindBuffer(gl.ARRAY_BUFFER, this.lightBuffer);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, light);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 0, 0);
+
       if (this.locks) {
         gl.bindBuffer(gl.ARRAY_BUFFER, this.liftBuffer);
         gl.bufferSubData(gl.ARRAY_BUFFER, 0, lift);
+        gl.enableVertexAttribArray(3);
+        gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 0, 0);
+      } else {
+        gl.disableVertexAttribArray(3);
+        gl.vertexAttrib1f(3, 0);
       }
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.bodyIdxBuffer);
       gl.uniform4f(this.rectLoc, x / width, y / height, w / width, h / height);
       gl.drawElements(gl.TRIANGLES, this.idx.length, gl.UNSIGNED_SHORT, 0);
     } else if (this.ctx && this.output) {

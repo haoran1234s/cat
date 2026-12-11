@@ -333,7 +333,7 @@ export class PetTheCatSimulator {
 
   // 移动端性能自适应与玩具箱交互状态
   private mobileMode = false;
-  private mobileDprCap = 1.35;
+  private mobileDprCap = 1.85;
   private avgFrameMs = 16.6;
   private frameCounter = 0;
   private shadowReady = false;
@@ -786,7 +786,7 @@ export class PetTheCatSimulator {
     if (this.tailHand) this.tailHand.fastMode = this.mobileMode;
 
     const dpr = this.mobileMode
-      ? Math.min(devicePixelRatio || 1, this.mobileDprCap, 1600 / Math.max(r.width, r.height))
+      ? Math.min(devicePixelRatio || 1, this.mobileDprCap, 2048 / Math.max(r.width, r.height))
       : Math.min(devicePixelRatio || 1, 1.7, 2350 / Math.max(r.width, r.height));
 
     const topCrop = Number(getComputedStyle(stage).getPropertyValue("--top-crop")) || 0;
@@ -840,9 +840,9 @@ export class PetTheCatSimulator {
     if (scene.width !== sw || scene.height !== sh) {
       scene.width = sw;
       scene.height = sh;
-      // 1/7 低分辨率阴影缓冲，通过硬件双线性缩放实现柔影（彻底移除每帧 ctx.filter）
-      this.shadow.width = Math.max(1, Math.round(r.width * 0.14));
-      this.shadow.height = Math.max(1, Math.round(r.height * 0.14));
+      // 0.18× 低分辨率阴影缓冲，通过硬件双线性缩放实现细腻柔影（零 ctx.filter，同时边缘更柔和自然）
+      this.shadow.width = Math.max(1, Math.round(r.width * 0.18));
+      this.shadow.height = Math.max(1, Math.round(r.height * 0.18));
       this.shadowReady = false;
     }
     if (this.ready) {
@@ -902,7 +902,8 @@ export class PetTheCatSimulator {
         photo,
         tailPhoto,
         id,
-        Math.max(640, Math.min(maxRaster, Math.round(baseW * dpr)))
+        Math.max(640, Math.min(maxRaster, Math.round(baseW * dpr))),
+        this.mobileMode
       );
       this.key = id;
       this.shadowReady = false;
@@ -1392,6 +1393,7 @@ export class PetTheCatSimulator {
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.ctx.drawImage(room, view.roomX, view.roomY, view.roomW, view.roomH);
 
+    const catCanvas = this.cat.outputCanvas;
     // 移动端隔帧刷新低分辨率猫影（彻底零 ctx.filter，省去 50% GPU→2D 阴影合成开销）
     this.frameCounter++;
     const needShadowRefresh =
@@ -1404,7 +1406,7 @@ export class PetTheCatSimulator {
       const sh = this.shadow.height;
       this.shadowCtx.clearRect(0, 0, sw, sh);
       this.shadowCtx.imageSmoothingEnabled = true;
-      this.shadowCtx.drawImage(this.layer, 0, 0, sw, sh);
+      this.shadowCtx.drawImage(catCanvas, 0, 0, sw, sh);
       this.shadowCtx.globalCompositeOperation = "source-in";
       this.shadowCtx.fillStyle = "#382316";
       this.shadowCtx.fillRect(0, 0, sw, sh);
@@ -1415,7 +1417,7 @@ export class PetTheCatSimulator {
     this.ctx.globalAlpha = 0.29;
     this.ctx.drawImage(this.shadow, view.w * 0.0018, view.h * 0.007, w, h);
     this.ctx.globalAlpha = 1;
-    this.ctx.drawImage(this.layer, 0, 0, w, h);
+    this.ctx.drawImage(catCanvas, 0, 0, w, h);
 
     if (visible) {
       const drawGrip = (context: CanvasRenderingContext2D): void => {
@@ -1435,7 +1437,8 @@ export class PetTheCatSimulator {
         drawGrip(this.blendCtx);
       }
       if (blend < 1) {
-        if (hand.transition || hand.sleeveDrop > 1) {
+        // 仅在抓尾切换变形阶段使用 HandLayer；竖屏常规撸猫直接走 hand.draw 保留单指接触紧影并省去整屏离屏拷贝
+        if (hand.transition) {
           this.posedHand.draw(this.ctx, view, (g) => hand.drawSkin(g), this.altitude);
         } else {
           hand.draw(this.ctx);
@@ -1453,7 +1456,7 @@ export class PetTheCatSimulator {
     }
 
     if (onBody && input && input.zone !== "tail" && blend === 0 && catHasLongFur(this.cat)) {
-      this.furContact.draw(this.ctx, view, this.layer, this.cat, hand, input, this.altitude);
+      this.furContact.draw(this.ctx, view, catCanvas, this.cat, hand, input, this.altitude);
     }
 
     // 羽毛棒与梳毛刷受月光环境光影响；激光红点自发光则在月光之后叠加更通透
@@ -1499,11 +1502,16 @@ export class PetTheCatSimulator {
     const dt = this.last ? clamp(elapsed / 1000, 0.001, 0.075) : 1 / 60;
     this.last = ms;
 
-    // 移动端动态帧率守护：连续交互若平均帧耗时超 28ms 自动把 DPR 上限回落至 1.0 保流畅
+    // 移动端渐进帧率守护：优先维持 1.85× Retina 锐度，仅在持续掉帧时平滑回落 1.85 → 1.5 → 1.25
     if (this.mobileMode && !isIdle && elapsed > 0 && elapsed < 120) {
       this.avgFrameMs = this.avgFrameMs * 0.92 + elapsed * 0.08;
-      if (this.avgFrameMs > 28 && this.mobileDprCap > 1.02) {
-        this.mobileDprCap = 1;
+      if (this.avgFrameMs > 25 && this.mobileDprCap > 1.52) {
+        this.mobileDprCap = 1.5;
+        this.avgFrameMs = 18;
+        this.layout();
+      } else if (this.avgFrameMs > 28 && this.mobileDprCap > 1.27) {
+        this.mobileDprCap = 1.25;
+        this.avgFrameMs = 18;
         this.layout();
       }
     }

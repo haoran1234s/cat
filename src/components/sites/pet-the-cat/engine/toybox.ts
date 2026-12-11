@@ -77,6 +77,418 @@ export interface ToyStepOutput {
   animating: boolean;
 }
 
+interface SpriteAsset {
+  canvas: HTMLCanvasElement;
+  shadow?: HTMLCanvasElement;
+  anchorX: number;
+  anchorY: number;
+  scaleDiv: number;
+}
+
+function makeOffscreen(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext("2d");
+  if (!ctx) throw new Error("2D context unavailable for ToyboxEngine sprite");
+  return [c, ctx];
+}
+
+/** 将彩绘精灵降采样生成柔和暖棕轮廓投影（零运行期 filter）。 */
+function bakeSoftShadow(src: HTMLCanvasElement, tint: string): HTMLCanvasElement {
+  const [tiny, tctx] = makeOffscreen(
+    Math.max(1, Math.round(src.width * 0.25)),
+    Math.max(1, Math.round(src.height * 0.25))
+  );
+  tctx.imageSmoothingEnabled = true;
+  tctx.drawImage(src, 0, 0, tiny.width, tiny.height);
+
+  const [out, octx] = makeOffscreen(
+    Math.max(1, Math.round(src.width * 0.5)),
+    Math.max(1, Math.round(src.height * 0.5))
+  );
+  octx.imageSmoothingEnabled = true;
+  octx.drawImage(tiny, 0, 0, out.width, out.height);
+  octx.globalCompositeOperation = "source-in";
+  octx.fillStyle = tint;
+  octx.fillRect(0, 0, out.width, out.height);
+  return out;
+}
+
+/** 烘焙激光红点多层光学晕染精灵（日间/月光双版本，零逐帧渐变开销）。 */
+function bakeLaserSprite(moonlit: boolean): HTMLCanvasElement {
+  const size = 128;
+  const r = size * 0.5;
+  const [c, ctx] = makeOffscreen(size, size);
+  const grad = ctx.createRadialGradient(r, r, 0, r, r, r);
+  grad.addColorStop(0, "rgba(255, 250, 250, 1)");
+  grad.addColorStop(0.11, "rgba(255, 195, 200, 0.96)");
+  grad.addColorStop(0.24, "rgba(255, 38, 58, 0.92)");
+  grad.addColorStop(0.48, `rgba(255, 24, 48, ${moonlit ? 0.44 : 0.26})`);
+  grad.addColorStop(0.76, `rgba(255, 16, 40, ${moonlit ? 0.14 : 0.06})`);
+  grad.addColorStop(1, "rgba(255, 12, 36, 0)");
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(r, r, r, 0, Math.PI * 2);
+  ctx.fill();
+  return c;
+}
+
+/** 烘焙仿真五片蓬松羽丝束 + 麻线缠结 + 锤纹古铜小铃精灵（2× 超采样精绘）。 */
+function bakeFeatherSprite(): SpriteAsset {
+  const S = 2;
+  const w = 220 * S;
+  const h = 136 * S;
+  const ax = 36 * S;
+  const ay = 68 * S;
+  const [c, ctx] = makeOffscreen(w, h);
+  ctx.save();
+  ctx.translate(ax, ay);
+  ctx.scale(S, S);
+
+  const plumes: ReadonlyArray<{
+    angle: number;
+    len: number;
+    wid: number;
+    base: string;
+    mid: string;
+    tip: string;
+    notches: ReadonlyArray<readonly [number, number]>;
+  }> = [
+    {
+      angle: -0.4,
+      len: 54,
+      wid: 12,
+      base: "#e3cfb6",
+      mid: "#c9a882",
+      tip: "#573a25",
+      notches: [
+        [0.42, -1],
+        [0.68, 1],
+      ],
+    },
+    {
+      angle: 0.37,
+      len: 52,
+      wid: 11.5,
+      base: "#d8b48c",
+      mid: "#b98454",
+      tip: "#472c1a",
+      notches: [
+        [0.48, 1],
+        [0.72, -1],
+      ],
+    },
+    {
+      angle: -0.19,
+      len: 66,
+      wid: 14,
+      base: "#f2e7d6",
+      mid: "#e2cdb2",
+      tip: "#6d4a31",
+      notches: [
+        [0.36, -1],
+        [0.62, -1],
+        [0.74, 1],
+      ],
+    },
+    {
+      angle: 0.17,
+      len: 64,
+      wid: 13.5,
+      base: "#edd4b4",
+      mid: "#d59e68",
+      tip: "#5b3922",
+      notches: [
+        [0.44, 1],
+        [0.66, -1],
+      ],
+    },
+    {
+      angle: 0,
+      len: 76,
+      wid: 16,
+      base: "#fcf6eb",
+      mid: "#f3e5d0",
+      tip: "#8a5a35",
+      notches: [
+        [0.38, -1],
+        [0.58, 1],
+        [0.77, -1],
+      ],
+    },
+  ];
+
+  // 逐片绘制羽片主体、细羽丝纹理与天然 V 形羽缺口
+  for (const p of plumes) {
+    const [pc, pctx] = makeOffscreen(Math.ceil((p.len + 18) * S), Math.ceil((p.wid * 2 + 16) * S));
+    pctx.save();
+    pctx.scale(S, S);
+    pctx.translate(6, p.wid + 8);
+
+    const g = pctx.createLinearGradient(0, 0, p.len, 0);
+    g.addColorStop(0, p.base);
+    g.addColorStop(0.58, p.mid);
+    g.addColorStop(0.84, p.mid);
+    g.addColorStop(1, p.tip);
+    pctx.fillStyle = g;
+    pctx.beginPath();
+    pctx.moveTo(0, 0);
+    pctx.bezierCurveTo(p.len * 0.26, -p.wid * 1.04, p.len * 0.76, -p.wid * 0.82, p.len, 0);
+    pctx.bezierCurveTo(p.len * 0.76, p.wid * 0.82, p.len * 0.26, p.wid * 1.04, 0, 0);
+    pctx.fill();
+
+    // 细腻斜向羽丝纹路（裁剪在羽片内部）
+    pctx.save();
+    pctx.globalCompositeOperation = "source-atop";
+    pctx.lineWidth = 0.75;
+    for (let u = 8; u < p.len - 4; u += 3.2) {
+      const env = Math.sin((u / p.len) * Math.PI);
+      const span = p.wid * 0.92 * env;
+      pctx.strokeStyle = u % 6.4 < 3.2 ? "rgba(255, 250, 240, 0.24)" : "rgba(78, 49, 28, 0.14)";
+      pctx.beginPath();
+      pctx.moveTo(u - 3, 0);
+      pctx.lineTo(u + 4.5, -span);
+      pctx.moveTo(u - 3, 0);
+      pctx.lineTo(u + 4.5, span);
+      pctx.stroke();
+    }
+    pctx.restore();
+
+    // 天然羽毛小缺口，消除塑料叶片感
+    pctx.save();
+    pctx.globalCompositeOperation = "destination-out";
+    for (const [t, side] of p.notches) {
+      const nx = p.len * t;
+      const env = Math.sin(t * Math.PI);
+      const edgeY = side * p.wid * (0.72 + 0.3 * env);
+      pctx.beginPath();
+      pctx.moveTo(nx - 1.4, edgeY * 1.15);
+      pctx.lineTo(nx + 1.8, edgeY * 1.15);
+      pctx.lineTo(nx - 3.6, edgeY * 0.32);
+      pctx.closePath();
+      pctx.fill();
+    }
+    pctx.restore();
+
+    // 柔和象牙羽轴
+    pctx.strokeStyle = "rgba(255, 252, 244, 0.72)";
+    pctx.lineWidth = 1.15;
+    pctx.lineCap = "round";
+    pctx.beginPath();
+    pctx.moveTo(1, 0);
+    pctx.lineTo(p.len * 0.92, 0);
+    pctx.stroke();
+    pctx.restore();
+
+    ctx.save();
+    ctx.rotate(p.angle);
+    ctx.drawImage(pc, -6, -(p.wid + 8), pc.width / S, pc.height / S);
+    ctx.restore();
+  }
+
+  // 根部蓬松绒羽与亚麻缠线
+  ctx.fillStyle = "rgba(248, 240, 226, 0.85)";
+  for (let i = 0; i < 7; i++) {
+    const a = -0.75 + i * 0.25;
+    ctx.beginPath();
+    ctx.ellipse(9 * Math.cos(a), 7 * Math.sin(a), 7, 2.2, a, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.strokeStyle = "#b79972";
+  ctx.lineWidth = 2.6;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(5.5, -4.5);
+  ctx.lineTo(5.5, 4.5);
+  ctx.stroke();
+
+  // 锤纹古铜小铃（带双孔与高光）
+  const bellR = 6.8;
+  const bellGrad = ctx.createRadialGradient(-bellR * 0.32, -bellR * 0.32, 0.4, 0, 0, bellR);
+  bellGrad.addColorStop(0, "#fff7d6");
+  bellGrad.addColorStop(0.35, "#e6b85c");
+  bellGrad.addColorStop(0.75, "#b3802e");
+  bellGrad.addColorStop(1, "#6c4a16");
+  ctx.fillStyle = bellGrad;
+  ctx.beginPath();
+  ctx.arc(0, 0, bellR, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = "rgba(62, 38, 12, 0.72)";
+  ctx.lineWidth = 1.15;
+  ctx.beginPath();
+  ctx.moveTo(-bellR * 0.55, bellR * 0.22);
+  ctx.lineTo(bellR * 0.55, bellR * 0.22);
+  ctx.stroke();
+  ctx.fillStyle = "rgba(52, 30, 10, 0.8)";
+  ctx.beginPath();
+  ctx.arc(-bellR * 0.52, bellR * 0.22, 1.15, 0, Math.PI * 2);
+  ctx.arc(bellR * 0.52, bellR * 0.22, 1.15, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  return {
+    canvas: c,
+    shadow: bakeSoftShadow(c, "rgba(54, 34, 20, 0.22)"),
+    anchorX: ax,
+    anchorY: ay,
+    scaleDiv: S,
+  };
+}
+
+/** 烘焙温润实木榉木顺毛梳精灵（含天然木纹、气囊胶垫、32 根圆头细梳齿与挂绳孔倒角）。 */
+function bakeBrushSprite(): SpriteAsset {
+  const S = 2;
+  const w = 136 * S;
+  const h = 236 * S;
+  const ax = 68 * S;
+  const ay = 64 * S;
+  const headRx = 28;
+  const headRy = 41;
+  const handleLen = 84;
+
+  const [c, ctx] = makeOffscreen(w, h);
+  ctx.save();
+  ctx.translate(ax, ay);
+  ctx.scale(S, S);
+
+  // 1. 底部橡胶气囊垫与 32 根细腻圆头宠物梳齿（俯视四周柔和露齿）
+  const pinCount = 32;
+  for (let i = 0; i < pinCount; i++) {
+    const a = (i / pinCount) * Math.PI * 2;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    // 手柄连接处留出自然收口
+    if (sa > 0.86 && Math.abs(ca) < 0.36) continue;
+    const x0 = ca * (headRx - 1.5);
+    const y0 = sa * (headRy - 1.5);
+    const x1 = ca * (headRx + 3.4);
+    const y1 = sa * (headRy + 3.1);
+    ctx.strokeStyle = "rgba(86, 66, 48, 0.56)";
+    ctx.lineWidth = 1.05;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+
+    // 柔和温润珠头（与实拍光影自然融合，不显锯齿白点）
+    ctx.fillStyle = "rgba(220, 194, 162, 0.76)";
+    ctx.beginPath();
+    ctx.arc(x1, y1, 1.02, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 气囊胶垫深棕内衬边
+  ctx.fillStyle = "#4d392b";
+  ctx.beginPath();
+  ctx.ellipse(0.6, 1.4, headRx + 1.2, headRy + 1.2, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 2. 榉木主体（手柄 + 椭圆刷背融合轮廓）
+  const traceWoodBody = (): void => {
+    ctx.beginPath();
+    ctx.moveTo(-7.2, headRy * 0.72);
+    ctx.bezierCurveTo(-9.2, headRy * 0.96, -10.5, headRy + handleLen * 0.55, -8.8, headRy + handleLen - 10);
+    ctx.quadraticCurveTo(-7.5, headRy + handleLen, 0, headRy + handleLen);
+    ctx.quadraticCurveTo(7.5, headRy + handleLen, 8.8, headRy + handleLen - 10);
+    ctx.bezierCurveTo(10.5, headRy + handleLen * 0.55, 9.2, headRy * 0.96, 7.2, headRy * 0.72);
+    ctx.closePath();
+  };
+
+  const woodBase = ctx.createLinearGradient(-headRx, -headRy, headRx * 1.1, headRy + handleLen * 0.35);
+  woodBase.addColorStop(0, "#e2be96");
+  woodBase.addColorStop(0.32, "#cca074");
+  woodBase.addColorStop(0.7, "#b38154");
+  woodBase.addColorStop(1, "#875a36");
+
+  // 绘制并裁剪木纹于实木轮廓内
+  ctx.save();
+  traceWoodBody();
+  ctx.fillStyle = woodBase;
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.ellipse(0, 0, headRx, headRy, 0, 0, Math.PI * 2);
+  ctx.fillStyle = woodBase;
+  ctx.fill();
+
+  // 叠加柔和纵向榉木自然木纹
+  ctx.save();
+  ctx.beginPath();
+  ctx.ellipse(0, 0, headRx - 0.5, headRy - 0.5, 0, 0, Math.PI * 2);
+  ctx.rect(-10, headRy * 0.65, 20, handleLen + 4);
+  ctx.clip();
+  for (let i = -9; i <= 9; i++) {
+    const gx = i * 3.1;
+    ctx.strokeStyle = i % 2 === 0 ? "rgba(104, 65, 34, 0.14)" : "rgba(255, 238, 214, 0.12)";
+    ctx.lineWidth = i % 3 === 0 ? 1.35 : 0.85;
+    ctx.beginPath();
+    ctx.moveTo(gx - 2, -headRy - 4);
+    ctx.bezierCurveTo(
+      gx + Math.sin(i * 1.1) * 3.2,
+      -headRy * 0.2,
+      gx - Math.cos(i * 0.9) * 2.8,
+      headRy * 0.5,
+      gx + Math.sin(i * 0.7) * 2.2,
+      headRy + handleLen + 4
+    );
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 3. 3D 拱背柔光与右下环境暗边（匹配左上方窗光）
+  const dome = ctx.createRadialGradient(-headRx * 0.36, -headRy * 0.34, 2, 0, 0, headRy * 1.08);
+  dome.addColorStop(0, "rgba(255, 245, 230, 0.42)");
+  dome.addColorStop(0.45, "rgba(255, 240, 220, 0.08)");
+  dome.addColorStop(0.82, "rgba(72, 42, 20, 0.06)");
+  dome.addColorStop(1, "rgba(62, 34, 14, 0.30)");
+  ctx.fillStyle = dome;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, headRx, headRy, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 刷背内倒角细线
+  ctx.strokeStyle = "rgba(255, 242, 224, 0.38)";
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+  ctx.ellipse(-1.2, -1.5, headRx * 0.84, headRy * 0.86, 0, -Math.PI * 0.92, -Math.PI * 0.08);
+  ctx.stroke();
+
+  // 手柄高光脊线
+  ctx.strokeStyle = "rgba(255, 240, 218, 0.28)";
+  ctx.lineWidth = 2.2;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(-2.2, headRy * 0.94);
+  ctx.lineTo(-2.2, headRy + handleLen - 18);
+  ctx.stroke();
+
+  // 挂绳孔与微暗孔壁倒角
+  const holeY = headRy + handleLen - 12;
+  ctx.fillStyle = "rgba(58, 36, 20, 0.58)";
+  ctx.beginPath();
+  ctx.arc(0, holeY, 3.1, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(246, 226, 200, 0.45)";
+  ctx.lineWidth = 0.85;
+  ctx.beginPath();
+  ctx.arc(0.3, holeY + 0.4, 3.2, 0.2, Math.PI * 0.95);
+  ctx.stroke();
+
+  ctx.restore();
+  ctx.restore();
+
+  return {
+    canvas: c,
+    shadow: bakeSoftShadow(c, "rgba(48, 30, 18, 0.24)"),
+    anchorX: ax,
+    anchorY: ay,
+    scaleDiv: S,
+  };
+}
+
 /** 负责激光红点、物理羽毛逗猫棒与顺毛梳毛刷的物理更新与 Canvas2D 绘制。 */
 export class ToyboxEngine {
   private tool: ToyId = "hand";
@@ -87,7 +499,14 @@ export class ToyboxEngine {
   private laserPrevX = 0;
   private laserPrevY = 0;
   private laserSpeed = 0;
+  private laserShimmer = 0;
   private pounceCooldown = 0;
+
+  // 离屏预烘焙高质感玩具精灵（懒初始化一次，渲染期零渐变创建）
+  private laserLightSprite: HTMLCanvasElement | null = null;
+  private laserDarkSprite: HTMLCanvasElement | null = null;
+  private featherSprite: SpriteAsset | null = null;
+  private brushSprite: SpriteAsset | null = null;
 
   // 羽毛逗猫棒 6 节 Verlet 弹性软绳
   private rope: RopeNode[] = [];
@@ -234,6 +653,7 @@ export class ToyboxEngine {
     stimulus: CatStimulus
   ): ToyStepOutput {
     this.pounceCooldown = Math.max(0, this.pounceCooldown - dt);
+    this.laserShimmer += dt * 19;
     const lift = pointer.pointerType === "touch" ? 18 : 0;
 
     if (pointer.active) {
@@ -563,12 +983,25 @@ export class ToyboxEngine {
     ctx.lineCap = "round";
     for (const f of this.fluffs) {
       const fade = 1 - Math.max(0, (f.age - f.life * 0.55) / (f.life * 0.45));
-      ctx.globalAlpha = fade * 0.72;
-      ctx.strokeStyle = f.color;
-      ctx.lineWidth = 1.2;
+      // 柔和阳光底影，让飘落的真实猫毛具备悬浮空间感
+      ctx.save();
+      ctx.translate(f.x + 1.5, f.y + 2.6);
+      ctx.rotate(f.angle);
+      ctx.globalAlpha = fade * 0.16;
+      ctx.strokeStyle = "#3c2617";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-f.length * 0.5, 0);
+      ctx.quadraticCurveTo(0, f.curve, f.length * 0.5, 0);
+      ctx.stroke();
+      ctx.restore();
+
       ctx.save();
       ctx.translate(f.x, f.y);
       ctx.rotate(f.angle);
+      ctx.globalAlpha = fade * 0.76;
+      ctx.strokeStyle = f.color;
+      ctx.lineWidth = 1.25;
       ctx.beginPath();
       ctx.moveTo(-f.length * 0.5, 0);
       ctx.quadraticCurveTo(0, f.curve, f.length * 0.5, 0);
@@ -601,13 +1034,13 @@ export class ToyboxEngine {
     ctx.globalCompositeOperation = "screen";
 
     // 余晖拖尾
+    ctx.lineCap = "round";
     for (let i = 1; i < this.laserTrail.length; i++) {
       const a = this.laserTrail[i - 1];
       const b = this.laserTrail[i];
-      const alpha = Math.max(0, 1 - b.age / 0.18) * (moonlit ? 0.55 : 0.36);
+      const alpha = Math.max(0, 1 - b.age / 0.18) * (moonlit ? 0.56 : 0.38);
       ctx.strokeStyle = `rgba(255, 42, 58, ${alpha})`;
       ctx.lineWidth = baseR * 0.72 * (i / this.laserTrail.length);
-      ctx.lineCap = "round";
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
       ctx.lineTo(b.x, b.y);
@@ -615,30 +1048,20 @@ export class ToyboxEngine {
     }
 
     if (this.laserActive) {
-      const haloR = baseR * (moonlit ? 4.4 : 3.2);
-      const grad = ctx.createRadialGradient(
-        this.laserX,
-        this.laserY,
-        0,
-        this.laserX,
-        this.laserY,
-        haloR
-      );
-      grad.addColorStop(0, "rgba(255, 245, 246, 0.98)");
-      grad.addColorStop(0.22, "rgba(255, 36, 56, 0.92)");
-      grad.addColorStop(0.52, `rgba(255, 24, 48, ${moonlit ? 0.42 : 0.24})`);
-      grad.addColorStop(1, "rgba(255, 18, 40, 0)");
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(this.laserX, this.laserY, haloR, 0, Math.PI * 2);
-      ctx.fill();
+      const sprite = moonlit
+        ? (this.laserDarkSprite ??= bakeLaserSprite(true))
+        : (this.laserLightSprite ??= bakeLaserSprite(false));
+      const pulse = 1 + 0.05 * Math.sin(this.laserShimmer);
+      const haloR = baseR * (moonlit ? 4.5 : 3.3) * pulse;
+      ctx.drawImage(sprite, this.laserX - haloR, this.laserY - haloR, haloR * 2, haloR * 2);
     }
     ctx.restore();
   }
 
   private drawFeather(ctx: CanvasRenderingContext2D, view: ViewMetrics): void {
     if (this.rope.length < 2) return;
-    const scale = clamp(view.w / 1000, 0.48, 1.35);
+    const sprite = (this.featherSprite ??= bakeFeatherSprite());
+    const scale = clamp(view.w / 980, 0.52, 1.35);
     const tip = this.rope[this.rope.length - 1];
     const head = this.rope[0];
     const wandBaseX = head.x + view.w * 0.24;
@@ -647,7 +1070,7 @@ export class ToyboxEngine {
     ctx.save();
     ctx.globalAlpha = this.featherAlpha;
 
-    // 1. 柔和投影（无 filter，低透明偏移叠加）
+    // 1. 柔和接地投影（木杆 + 细麻绳 + 真实羽毛轮廓投影）
     ctx.save();
     ctx.translate(6 * scale, 10 * scale);
     ctx.strokeStyle = "rgba(56, 35, 22, 0.16)";
@@ -664,30 +1087,43 @@ export class ToyboxEngine {
     for (let i = 1; i < this.rope.length; i++) ctx.lineTo(this.rope[i].x, this.rope[i].y);
     ctx.stroke();
 
-    ctx.translate(tip.x, tip.y);
-    ctx.rotate(this.featherAngle);
-    ctx.fillStyle = "rgba(56, 35, 22, 0.18)";
-    ctx.beginPath();
-    ctx.ellipse(22 * scale, 0, 26 * scale, 11 * scale, 0, 0, Math.PI * 2);
-    ctx.fill();
+    if (sprite.shadow) {
+      ctx.translate(tip.x, tip.y);
+      ctx.rotate(this.featherAngle);
+      const dw = (sprite.canvas.width / sprite.scaleDiv) * scale;
+      const dh = (sprite.canvas.height / sprite.scaleDiv) * scale;
+      const ox = (sprite.anchorX / sprite.scaleDiv) * scale;
+      const oy = (sprite.anchorY / sprite.scaleDiv) * scale;
+      ctx.drawImage(sprite.shadow, -ox, -oy, dw, dh);
+    }
     ctx.restore();
 
-    // 2. 暖木逗猫棒杆
-    const rodGrad = ctx.createLinearGradient(wandBaseX, wandBaseY, head.x, head.y);
-    rodGrad.addColorStop(0, "#8f6542");
-    rodGrad.addColorStop(0.55, "#c5976b");
-    rodGrad.addColorStop(1, "#e2c19b");
-    ctx.strokeStyle = rodGrad;
-    ctx.lineWidth = 5.4 * scale;
+    // 2. 暖木圆柱逗猫棒杆（三层色阶笔触，零逐帧渐变创建）
     ctx.lineCap = "round";
+    ctx.strokeStyle = "#9b6d46";
+    ctx.lineWidth = 6 * scale;
     ctx.beginPath();
     ctx.moveTo(wandBaseX, wandBaseY);
     ctx.lineTo(head.x, head.y);
     ctx.stroke();
 
+    ctx.strokeStyle = "#cea072";
+    ctx.lineWidth = 4.2 * scale;
+    ctx.beginPath();
+    ctx.moveTo(wandBaseX - 0.6 * scale, wandBaseY - 0.4 * scale);
+    ctx.lineTo(head.x - 0.6 * scale, head.y - 0.4 * scale);
+    ctx.stroke();
+
+    ctx.strokeStyle = "rgba(255, 240, 218, 0.55)";
+    ctx.lineWidth = 1.3 * scale;
+    ctx.beginPath();
+    ctx.moveTo(wandBaseX - 1.5 * scale, wandBaseY - 0.9 * scale);
+    ctx.lineTo(head.x - 1.5 * scale, head.y - 0.9 * scale);
+    ctx.stroke();
+
     // 3. 细麻绳
-    ctx.strokeStyle = "rgba(232, 220, 200, 0.88)";
-    ctx.lineWidth = 1.5 * scale;
+    ctx.strokeStyle = "rgba(234, 222, 202, 0.9)";
+    ctx.lineWidth = 1.55 * scale;
     ctx.beginPath();
     ctx.moveTo(head.x, head.y);
     for (let i = 1; i < this.rope.length; i++) {
@@ -698,129 +1134,44 @@ export class ToyboxEngine {
     ctx.lineTo(tip.x, tip.y);
     ctx.stroke();
 
-    // 4. 分层仿真羽毛束（5 片蓬松暖棕/奶白/焦糖羽毛）+ 小铜铃
+    // 4. 离屏预绘高细节仿真羽毛束 + 锤纹铜铃（单次 drawImage）
     ctx.save();
     ctx.translate(tip.x, tip.y);
     ctx.rotate(this.featherAngle);
-    const plumes: ReadonlyArray<{ angle: number; len: number; wid: number; fill: string; tipFill: string }> = [
-      { angle: -0.38, len: 50, wid: 11.5, fill: "#cbb090", tipFill: "#5c402c" },
-      { angle: 0.36, len: 48, wid: 11, fill: "#bd8b5c", tipFill: "#4a301e" },
-      { angle: -0.18, len: 62, wid: 13.5, fill: "#e6d5be", tipFill: "#755138" },
-      { angle: 0.16, len: 60, wid: 13, fill: "#d9a977", tipFill: "#5e3c26" },
-      { angle: 0, len: 72, wid: 15.5, fill: "#f7efe2", tipFill: "#94623c" },
-    ];
-    for (const p of plumes) {
-      ctx.save();
-      ctx.rotate(p.angle);
-      const len = p.len * scale;
-      const wid = p.wid * scale;
-      const g = ctx.createLinearGradient(0, 0, len, 0);
-      g.addColorStop(0, p.fill);
-      g.addColorStop(0.64, p.fill);
-      g.addColorStop(1, p.tipFill);
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.bezierCurveTo(len * 0.28, -wid, len * 0.78, -wid * 0.75, len, 0);
-      ctx.bezierCurveTo(len * 0.78, wid * 0.75, len * 0.28, wid, 0, 0);
-      ctx.fill();
-      // 羽轴与细羽丝高光
-      ctx.strokeStyle = "rgba(255, 250, 240, 0.58)";
-      ctx.lineWidth = 1.05 * scale;
-      ctx.beginPath();
-      ctx.moveTo(2 * scale, 0);
-      ctx.lineTo(len * 0.9, 0);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // 精致小铜铃
-    const bellR = 6.2 * scale;
-    const bellGrad = ctx.createRadialGradient(-bellR * 0.3, -bellR * 0.3, 0.5, 0, 0, bellR);
-    bellGrad.addColorStop(0, "#fff2c6");
-    bellGrad.addColorStop(0.45, "#d8a84e");
-    bellGrad.addColorStop(1, "#876123");
-    ctx.fillStyle = bellGrad;
-    ctx.beginPath();
-    ctx.arc(0, 0, bellR, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = "rgba(65, 42, 16, 0.65)";
-    ctx.lineWidth = 1.1 * scale;
-    ctx.beginPath();
-    ctx.moveTo(-bellR * 0.55, bellR * 0.2);
-    ctx.lineTo(bellR * 0.55, bellR * 0.2);
-    ctx.stroke();
+    const dw = (sprite.canvas.width / sprite.scaleDiv) * scale;
+    const dh = (sprite.canvas.height / sprite.scaleDiv) * scale;
+    const ox = (sprite.anchorX / sprite.scaleDiv) * scale;
+    const oy = (sprite.anchorY / sprite.scaleDiv) * scale;
+    ctx.drawImage(sprite.canvas, -ox, -oy, dw, dh);
     ctx.restore();
 
     ctx.restore();
   }
 
   private drawBrush(ctx: CanvasRenderingContext2D, view: ViewMetrics): void {
-    const scale = clamp(view.w / 820, 0.62, 1.45);
+    const sprite = (this.brushSprite ??= bakeBrushSprite());
+    const scale = clamp(view.w / 800, 0.64, 1.45);
+    const dw = (sprite.canvas.width / sprite.scaleDiv) * scale;
+    const dh = (sprite.canvas.height / sprite.scaleDiv) * scale;
+    const ox = (sprite.anchorX / sprite.scaleDiv) * scale;
+    const oy = (sprite.anchorY / sprite.scaleDiv) * scale;
+
     ctx.save();
     ctx.globalAlpha = this.brushAlpha;
-    ctx.translate(this.brushX, this.brushY);
-    ctx.rotate(this.brushAngle + Math.PI * 0.5);
 
-    const headRx = 26 * scale;
-    const headRy = 38 * scale;
-    const handleLen = 78 * scale;
-
-    // 1. 柔和双层接触投影
-    ctx.save();
-    ctx.translate(5 * scale, 8 * scale);
-    ctx.fillStyle = "rgba(52, 33, 19, 0.22)";
-    ctx.beginPath();
-    ctx.ellipse(0, 0, headRx * 1.04, headRy * 1.03, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.roundRect(-8.5 * scale, headRy * 0.78, 17 * scale, handleLen, 9 * scale);
-    ctx.fill();
-    ctx.restore();
-
-    // 2. 暖色榉木椭圆刷背与手柄
-    const woodGrad = ctx.createLinearGradient(-headRx, -headRy, headRx, headRy);
-    woodGrad.addColorStop(0, "#d8b087");
-    woodGrad.addColorStop(0.5, "#ba885d");
-    woodGrad.addColorStop(1, "#8c5f3b");
-
-    ctx.fillStyle = woodGrad;
-    ctx.beginPath();
-    ctx.roundRect(-8 * scale, headRy * 0.72, 16 * scale, handleLen, 8.5 * scale);
-    ctx.fill();
-
-    // 手柄挂绳孔细节
-    ctx.fillStyle = "rgba(65, 44, 28, 0.45)";
-    ctx.beginPath();
-    ctx.arc(0, headRy * 0.72 + handleLen - 12 * scale, 2.8 * scale, 0, Math.PI * 2);
-    ctx.fill();
-
-    // 椭圆形刷背外框
-    ctx.fillStyle = woodGrad;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, headRx, headRy, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // 刷背木纹柔光
-    ctx.strokeStyle = "rgba(255, 240, 220, 0.34)";
-    ctx.lineWidth = 1.6 * scale;
-    ctx.beginPath();
-    ctx.ellipse(-3 * scale, -4 * scale, headRx * 0.72, headRy * 0.76, 0, -Math.PI * 0.85, -Math.PI * 0.15);
-    ctx.stroke();
-
-    // 边缘一圈微露柔软梳齿（俯视质感）
-    ctx.strokeStyle = "rgba(74, 54, 38, 0.55)";
-    ctx.lineWidth = 1.3 * scale;
-    for (let i = 0; i < 16; i++) {
-      const a = (i / 16) * Math.PI * 2;
-      const sx = Math.cos(a) * headRx;
-      const sy = Math.sin(a) * headRy;
-      ctx.beginPath();
-      ctx.moveTo(sx, sy);
-      ctx.lineTo(sx * 1.09, sy * 1.07);
-      ctx.stroke();
+    // 1. 离屏柔和轮廓接触影
+    if (sprite.shadow) {
+      ctx.save();
+      ctx.translate(this.brushX + 5.5 * scale, this.brushY + 8.5 * scale);
+      ctx.rotate(this.brushAngle + Math.PI * 0.5);
+      ctx.drawImage(sprite.shadow, -ox, -oy, dw, dh);
+      ctx.restore();
     }
 
+    // 2. 离屏预绘实木木纹 + 橡胶气囊垫 + 圆头护肤针梳（单次 drawImage，零渐变开销）
+    ctx.translate(this.brushX, this.brushY);
+    ctx.rotate(this.brushAngle + Math.PI * 0.5);
+    ctx.drawImage(sprite.canvas, -ox, -oy, dw, dh);
     ctx.restore();
   }
 }

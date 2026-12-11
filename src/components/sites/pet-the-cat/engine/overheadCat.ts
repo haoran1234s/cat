@@ -5,7 +5,7 @@
 import { BareSkin } from "./bareSkin";
 import { CatTail } from "./catTail";
 import { CoatOutline } from "./coatOutline";
-import { CoatSurface } from "./coatSurface";
+import { CoatSurface, type PreparedSurfaceData } from "./coatSurface";
 import type { LoadedPhoto } from "./photoLoader";
 import { TailPhoto } from "./tailPhoto";
 import { TailSocket } from "./tailSocket";
@@ -256,6 +256,18 @@ function swishAt(beats: SwishBeat[], time: number): number {
   return 0;
 }
 
+interface PreparedCatCache {
+  surface: PreparedSurfaceData;
+  pile: Float32Array;
+  pale: Float32Array;
+  guardFlow: Float32Array | null;
+  outline: CoatOutline;
+  activeVerts: Uint16Array;
+  tailMetrics: Array<{ r: number; upperFur: number }>;
+  tailBase: TailPoint;
+  tailPixels: ImageData | null;
+}
+
 /** 俯视猫咪完整实体：统筹猫体曲面、轮廓吸附、尾巴物理、毛发梳理和呼吸/抖耳动画。 */
 export class OverheadCat implements CoatEdgeProvider {
   body: HTMLCanvasElement;
@@ -279,6 +291,7 @@ export class OverheadCat implements CoatEdgeProvider {
   tailBase: TailPoint;
 
   vertices: CatVertex[] = [];
+  activeVerts: Uint16Array;
   xy: Float32Array;
   light: Float32Array;
   trail: Float32Array;
@@ -288,6 +301,7 @@ export class OverheadCat implements CoatEdgeProvider {
   out = new Float64Array(4);
   tip: CatTipState = { u: 0.35, v: 0.47, load: 0, lift: 0, depth: 0 };
   socket: TailSocket;
+  private readonly coatCache = new Map<string, PreparedCatCache>();
   gesture: TailGestureState = {
     age: 0,
     duration: 0,
@@ -318,10 +332,85 @@ export class OverheadCat implements CoatEdgeProvider {
         this.vertices.push(this.weights(i / NX, j / NY));
       }
     }
+    this.activeVerts = new Uint16Array(this.vertices.length);
+    for (let i = 0; i < this.vertices.length; i++) this.activeVerts[i] = i;
     this.raised = new Float32Array(this.vertices.length);
     this.socket = new TailSocket(this.tail, this.vertices);
     this.tailBase = this.tail.point(0);
     this.reset();
+  }
+
+  /** 返回最终合成了猫尾与猫身的画布（WebGL 启用时直接复用同通道 WebGL 画布，省去 2D 中转层）。 */
+  get outputCanvas(): HTMLCanvasElement {
+    return this.surface.gl ? this.body : this.canvas;
+  }
+
+  private buildActiveVerts(src: Uint8ClampedArray, sw: number, sh: number): Uint16Array {
+    const stride = NX + 1;
+    const flags = new Uint8Array(this.vertices.length);
+    const padX = Math.max(2, Math.ceil((2.5 * sw) / NX));
+    const padY = Math.max(2, Math.ceil((2.5 * sh) / NY));
+
+    for (let gy = 0; gy <= NY; gy++) {
+      const cy = Math.round((gy * (sh - 1)) / NY);
+      const y0 = Math.max(0, cy - padY);
+      const y1 = Math.min(sh - 1, cy + padY);
+      for (let gx = 0; gx <= NX; gx++) {
+        const cx = Math.round((gx * (sw - 1)) / NX);
+        const x0 = Math.max(0, cx - padX);
+        const x1 = Math.min(sw - 1, cx + padX);
+        let hit = false;
+        for (let py = y0; py <= y1 && !hit; py += 2) {
+          let idx = (py * sw + x0) * 4 + 3;
+          for (let px = x0; px <= x1; px += 2, idx += 8) {
+            if (src[idx] > 0) {
+              hit = true;
+              break;
+            }
+          }
+        }
+        if (hit) flags[gy * stride + gx] = 1;
+      }
+    }
+
+    // 显式保留尾根耦合楔形顶点及一环邻域，确保臀尾衔接零误差
+    for (const w of this.socket.wedge) {
+      const vi = w.j >> 1;
+      const gx = vi % stride;
+      const gy = (vi / stride) | 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = gy + dy;
+        if (ny < 0 || ny > NY) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = gx + dx;
+          if (nx < 0 || nx > NX) continue;
+          flags[ny * stride + nx] = 1;
+        }
+      }
+    }
+
+    let count = 0;
+    for (let i = 0; i < flags.length; i++) {
+      if (flags[i]) count++;
+    }
+    const list = new Uint16Array(count);
+    let ptr = 0;
+    for (let i = 0; i < flags.length; i++) {
+      if (flags[i]) list[ptr++] = i;
+    }
+    return list;
+  }
+
+  private initRestVertices(): void {
+    const o = this.out;
+    for (let i = 0; i < this.vertices.length; i++) {
+      this.move(this.vertices[i], 0, o);
+      const j = i * 2;
+      this.xy[j] = o[0];
+      this.xy[j + 1] = o[1];
+      this.light[j] = o[2];
+      this.light[j + 1] = 0;
+    }
   }
 
   reset(): void {
@@ -337,36 +426,93 @@ export class OverheadCat implements CoatEdgeProvider {
     this.gesture = { age: 0, duration: 0, delay: 0, turn: 0, second: 0, beats: null, count: 0 };
     this.tick(1 / 60, null, false);
     this.tailPose(1 / 60);
+    this.initRestVertices();
   }
 
-  setCat(body: LoadedPhoto, tailPhoto: LoadedPhoto, key: string, rasterWidth: number): void {
+  setCat(
+    body: LoadedPhoto,
+    tailPhoto: LoadedPhoto,
+    key: string,
+    rasterWidth: number,
+    mobileMode = false
+  ): void {
     const long = (this.longCoat = LONG_COATS.has(key));
     const guards = key === "norwegian";
     this.skin = key === "sphynx" ? new BareSkin() : null;
-    this.surface.setImage(body, rasterWidth, long && !guards, !long && !this.skin);
-    this.reset();
     this.combTravel = long ? 0.57 : 0.46;
     this.combRelax = long ? 0.59 : 0.43;
 
+    // WebGL 始终上传 100% 原始高分辨率猫照片，仅移动端适当降低后台纤维法线计算尺寸以提速切猫
+    const glAnalysisWidth = mobileMode ? 640 : 970;
+    const cacheKey = `${key}:${this.surface.gl ? glAnalysisWidth : rasterWidth}`;
+    const cached = this.coatCache.get(cacheKey);
+
+    if (cached) {
+      // LRU 刷新位置并直接恢复，切回已访问猫种耗时 < 15ms
+      this.coatCache.delete(cacheKey);
+      this.coatCache.set(cacheKey, cached);
+
+      this.surface.applyPrepared(cached.surface);
+      this.reset();
+      for (let i = 0; i < this.vertices.length; i++) {
+        const v = this.vertices[i];
+        v.pile = cached.pile[i];
+        v.pale = cached.pale[i];
+        v.napeOffset = this.skin ? (SPINE - v.y) * napeTaper(v.x) : 0;
+      }
+      this.activeVerts = cached.activeVerts;
+      this.guardFlow = cached.guardFlow;
+      this.guardBase = guards ? new Float32Array(this.xy.length) : null;
+      this.outline = cached.outline;
+      this.setThickness(this.widthSetting, true);
+
+      this.tail.applyCachedPhoto(tailPhoto, cached.tailMetrics, Boolean(this.skin));
+      if (this.surface.gl) {
+        this.surface.uploadTail(tailPhoto);
+      } else if (cached.tailPixels) {
+        this.tailPhoto.setSections(cached.tailPixels, this.tail.nodes);
+      }
+      this.tailBase = cached.tailBase;
+      this.initRestVertices();
+      return;
+    }
+
+    const preparedSurface = this.surface.setImage(
+      body,
+      rasterWidth,
+      long && !guards,
+      !long && !this.skin,
+      glAnalysisWidth
+    );
+    this.reset();
+
+    const pileArr = new Float32Array(this.vertices.length);
+    const paleArr = new Float32Array(this.vertices.length);
     const src = this.surface.src;
     const sw = this.surface.sw;
     const sh = this.surface.sh;
     if (src) {
-      for (const v of this.vertices) {
+      for (let i = 0; i < this.vertices.length; i++) {
+        const v = this.vertices[i];
         const x = Math.min(sw - 1, Math.floor(v.x * sw));
         const y = Math.min(sh - 1, Math.floor(v.y * sh));
         const bodyPile = 1 - smooth(0.735, 0.812, v.x);
-        v.pile = long
+        const pile = long
           ? smooth(0.15, 0.29, v.x) * bodyPile
           : (0.17 + 0.83 * smooth(0.17, 0.34, v.x)) * bodyPile * (1 - Math.max(v.ear1, v.ear2));
+        v.pile = pile;
+        pileArr[i] = pile;
         v.napeOffset = this.skin ? (SPINE - v.y) * napeTaper(v.x) : 0;
         const green = src[4 * (y * sw + x) + 1];
-        v.pale = long
+        const pale = long
           ? smooth(130, 205, green)
           : key === "siam"
             ? smooth(56, 172, green)
             : Number(key === "shiro");
+        v.pale = pale;
+        paleArr[i] = pale;
       }
+      this.activeVerts = this.buildActiveVerts(src, sw, sh);
     }
 
     this.guardFlow = guards ? guardHairFlow(this.surface, this.vertices) : null;
@@ -375,7 +521,13 @@ export class OverheadCat implements CoatEdgeProvider {
     this.setThickness(this.widthSetting, true);
 
     const tailPixels = this.tail.setPhoto(tailPhoto, long ? 0.064 : 0.041, Boolean(this.skin));
-    this.tailPhoto.setSections(tailPixels, this.tail.nodes);
+    const tailMetrics = this.tail.nodes.map((n) => ({ r: n.r, upperFur: n.upperFur }));
+    if (this.surface.gl) {
+      this.surface.uploadTail(tailPhoto);
+    } else {
+      this.tailPhoto.setSections(tailPixels, this.tail.nodes);
+    }
+
     let lo = 0;
     let hi = 0.5;
     for (let i = 0; i < 12; i++) {
@@ -385,6 +537,25 @@ export class OverheadCat implements CoatEdgeProvider {
       else hi = mid;
     }
     this.tailBase = this.tail.point((lo + hi) / 2);
+    this.initRestVertices();
+
+    // 控制 LRU 容量上限，避免移动端常驻过多位图内存
+    const maxCache = mobileMode ? 5 : 8;
+    if (this.coatCache.size >= maxCache) {
+      const oldestKey = this.coatCache.keys().next().value;
+      if (oldestKey !== undefined) this.coatCache.delete(oldestKey);
+    }
+    this.coatCache.set(cacheKey, {
+      surface: preparedSurface,
+      pile: pileArr,
+      pale: paleArr,
+      guardFlow: this.guardFlow,
+      outline: this.outline,
+      activeVerts: this.activeVerts,
+      tailMetrics,
+      tailBase: this.tailBase,
+      tailPixels: this.surface.gl ? null : tailPixels,
+    });
   }
 
   tailBaseX(): number {
@@ -938,7 +1109,9 @@ export class OverheadCat implements CoatEdgeProvider {
     const grooming = -Math.expm1(-dt * (20 + 18 * Math.max(0, alongGrain)) * s.glide);
     let hasRaised = this.longCoat;
 
-    for (let i = 0; i < this.vertices.length; i++) {
+    const activeVerts = this.activeVerts;
+    for (let k = 0; k < activeVerts.length; k++) {
+      const i = activeVerts[k];
       const v = this.vertices[i];
       const x = v.x - s.x;
       const y = (v.y - s.y) * METRIC;
@@ -985,7 +1158,8 @@ export class OverheadCat implements CoatEdgeProvider {
 
     if (this.guardFlow && this.guardBase) {
       this.guardBase.set(this.xy);
-      for (let i = 0; i < this.raised.length; i++) {
+      for (let k = 0; k < activeVerts.length; k++) {
+        const i = activeVerts[k];
         const amount = this.raised[i];
         if (amount < 0.001) continue;
         const j = 2 * i;
@@ -1009,7 +1183,9 @@ export class OverheadCat implements CoatEdgeProvider {
     let hasRaised = false;
     if (this.skin) {
       this.skin.update(step, input);
-      for (let i = 0; i < this.vertices.length; i++) {
+      const activeVerts = this.activeVerts;
+      for (let k = 0; k < activeVerts.length; k++) {
+        const i = activeVerts[k];
         this.move(this.vertices[i], 0, o);
         const j = 2 * i;
         this.xy[j] = o[0];
@@ -1023,19 +1199,33 @@ export class OverheadCat implements CoatEdgeProvider {
 
     this.socket.update(this.surface, this.xy, this.light);
     this.hasMesh = true;
-    this.surface.draw(view, this.xy, this.light, this.raised, hasRaised, !input && this.tailMoving(0));
 
-    if (this.canvas.width !== this.body.width || this.canvas.height !== this.body.height) {
-      this.canvas.width = this.body.width;
-      this.canvas.height = this.body.height;
+    if (this.surface.gl) {
+      // WebGL 同通道一次绘制猫尾 + 猫身，彻底省去 CPU 尾光栅、putImageData 与 2D 中转复制
+      this.surface.draw(
+        view,
+        this.xy,
+        this.light,
+        this.raised,
+        hasRaised,
+        false,
+        this.tail,
+        this.socket
+      );
+    } else {
+      this.surface.draw(view, this.xy, this.light, this.raised, hasRaised, !input && this.tailMoving(0));
+      if (this.canvas.width !== this.body.width || this.canvas.height !== this.body.height) {
+        this.canvas.width = this.body.width;
+        this.canvas.height = this.body.height;
+      }
+      const g = this.ink;
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.clearRect(0, 0, this.canvas.width, this.canvas.height);
+      g.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+      this.tailPhoto.draw(g, view, this.tail, this.socket);
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.drawImage(this.body, 0, 0);
     }
-    const g = this.ink;
-    g.setTransform(1, 0, 0, 1, 0, 0);
-    g.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    g.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
-    this.tailPhoto.draw(g, view, this.tail, this.socket);
-    g.setTransform(1, 0, 0, 1, 0, 0);
-    g.drawImage(this.body, 0, 0);
 
     this.move(this.weights(input?.u ?? s.x, input?.v ?? s.y), 0, o);
     const tip = this.tip;

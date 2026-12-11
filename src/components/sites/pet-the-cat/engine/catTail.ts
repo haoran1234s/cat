@@ -179,6 +179,21 @@ export class CatTail {
     }
   }
 
+  /** 直接恢复已缓存的猫尾节点半径与上缘毛长，跳过重复像素读取。 */
+  applyCachedPhoto(
+    image: LoadedPhoto,
+    metrics: ReadonlyArray<{ r: number; upperFur: number }>,
+    bareSkin = false
+  ): void {
+    this.image = image;
+    this.squeeze = bareSkin ? 0.34 : 1;
+    this.surfaceSlip = bareSkin ? 0.0009 : 0.0048;
+    for (let i = 0; i < this.nodes.length && i < metrics.length; i++) {
+      this.nodes[i].r = metrics[i].r;
+      this.nodes[i].upperFur = metrics[i].upperFur;
+    }
+  }
+
   setPhoto(image: LoadedPhoto, maxRadius = 0.041, bareSkin = false): ImageData {
     this.image = image;
     this.squeeze = bareSkin ? 0.34 : 1;

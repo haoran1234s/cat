@@ -73,6 +73,9 @@ export interface FingerPart {
   grid: Array<[number, number]>;
   triangles: Array<[number, number, number]>;
   out: Float64Array;
+  fastGrid: Array<[number, number]>;
+  fastTriangles: Array<[number, number, number]>;
+  fastOut: Float64Array;
   digit: number;
   shadow?: DigitShadowLayer;
 }
@@ -266,35 +269,44 @@ function separateFingers(
     ctx.drawImage(photo, 0, 0);
 
     const pixels = ctx.getImageData(0, 0, img.width, img.height).data;
-    const grid: Array<[number, number]> = [];
-    const triangles: Array<[number, number, number]> = [];
-    const cols = Math.ceil(img.width / 31);
-    const rows = Math.ceil(img.height / 29);
-
-    for (let y = 0; y <= rows; y++) {
-      for (let x = 0; x <= cols; x++) {
-        grid.push([left + (img.width * x) / cols, top + (img.height * y) / rows]);
+    const buildSubGrid = (
+      gridCols: number,
+      gridRows: number
+    ): { g: Array<[number, number]>; tris: Array<[number, number, number]> } => {
+      const g: Array<[number, number]> = [];
+      const tris: Array<[number, number, number]> = [];
+      for (let y = 0; y <= gridRows; y++) {
+        for (let x = 0; x <= gridCols; x++) {
+          g.push([left + (img.width * x) / gridCols, top + (img.height * y) / gridRows]);
+        }
       }
-    }
-    for (let y = 0; y < rows; y++) {
-      for (let x = 0; x < cols; x++) {
-        let opaque = false;
-        const x1 = Math.min(img.width - 1, Math.ceil(((x + 1) * img.width) / cols));
-        const y1 = Math.min(img.height - 1, Math.ceil(((y + 1) * img.height) / rows));
-        for (let iy = Math.floor((y * img.height) / rows); iy <= y1 && !opaque; iy += 2) {
-          for (let ix = Math.floor((x * img.width) / cols); ix <= x1; ix += 2) {
-            if (pixels[(iy * img.width + ix) * 4 + 3] > 1) {
-              opaque = true;
-              break;
+      for (let y = 0; y < gridRows; y++) {
+        for (let x = 0; x < gridCols; x++) {
+          let opaque = false;
+          const x1 = Math.min(img.width - 1, Math.ceil(((x + 1) * img.width) / gridCols));
+          const y1 = Math.min(img.height - 1, Math.ceil(((y + 1) * img.height) / gridRows));
+          for (let iy = Math.floor((y * img.height) / gridRows); iy <= y1 && !opaque; iy += 2) {
+            for (let ix = Math.floor((x * img.width) / gridCols); ix <= x1; ix += 2) {
+              if (pixels[(iy * img.width + ix) * 4 + 3] > 1) {
+                opaque = true;
+                break;
+              }
             }
           }
-        }
-        if (opaque) {
-          const j = y * (cols + 1) + x;
-          triangles.push([j, j + 1, j + cols + 1], [j + cols + 1, j + 1, j + cols + 2]);
+          if (opaque) {
+            const j = y * (gridCols + 1) + x;
+            tris.push([j, j + 1, j + gridCols + 1], [j + gridCols + 1, j + 1, j + gridCols + 2]);
+          }
         }
       }
-    }
+      return { g, tris };
+    };
+
+    const fine = buildSubGrid(Math.ceil(img.width / 31), Math.ceil(img.height / 29));
+    // 移动端快速网格：四指 2×2（在指节处自然折弯）、拇指 2×3（与掌缘无缝衔接），裁切数降低 70%+
+    const fast = buildSubGrid(2, i === 4 ? 3 : 2);
+    const grid = fine.g;
+    const triangles = fine.tris;
 
     const f = fingers[i];
     const tones = [img];
@@ -313,7 +325,18 @@ function separateFingers(
       tones.push(tint);
     }
 
-    return { tones, left, top, grid, triangles, out: new Float64Array(2 * grid.length), digit: i };
+    return {
+      tones,
+      left,
+      top,
+      grid,
+      triangles,
+      out: new Float64Array(2 * grid.length),
+      fastGrid: fast.g,
+      fastTriangles: fast.tris,
+      fastOut: new Float64Array(2 * fast.g.length),
+      digit: i,
+    };
   });
 
   return { palm, parts };
@@ -682,17 +705,20 @@ export class OverheadHand implements ProjectableHand {
       const left = -ax - margin;
       const top = -ay - margin;
       const far = upper ? 1 : 1.42;
+      // 竖屏高舞台下袖口仅沿屏幕竖直方向向下延展，因此投影矩阵只叠加屏幕 Y 方向斜率，避免前臂斜摆时阴影横向偏移
+      const dropSlope =
+        !upper && this.sleeveDrop > 0 ? this.sleeveDrop / (ART_HEIGHT - WRIST[1]) : 0;
 
       ctx.save();
       ctx.translate(tx, ty);
-      ctx.transform(k * co, k * si, -k * si, k * co, 0, 0);
+      ctx.transform(k * co, k * si, -k * si, k * co + dropSlope, 0, 0);
       ctx.globalAlpha *= visibility * (upper ? 0.28 : 0.19) * (1 - 0.3 * a);
       ctx.drawImage(soft, left + (9 + 18 * a) * far, top + (13 + 29 * a) * far, w, h);
       ctx.restore();
 
       ctx.save();
       ctx.translate(tx, ty);
-      ctx.transform(k * co, k * si, -k * si, k * co, 0, 0);
+      ctx.transform(k * co, k * si, -k * si, k * co + dropSlope, 0, 0);
       ctx.globalAlpha *= visibility * (upper ? 0.32 + 0.15 * level : 0.09) * (1 - a) * (1 - a);
       ctx.drawImage(tight, left + 2.8, top + 4.1, w, h);
       ctx.restore();
@@ -748,8 +774,14 @@ export class OverheadHand implements ProjectableHand {
     ctx.restore();
   }
 
-  private drawDigitPart(ctx: CanvasRenderingContext2D, part: FingerPart): void {
-    const { left, top, grid, triangles, tones, out, digit } = part;
+  private drawDigitMesh(
+    ctx: CanvasRenderingContext2D,
+    part: FingerPart,
+    grid: Array<[number, number]>,
+    triangles: Array<[number, number, number]>,
+    out: Float64Array
+  ): void {
+    const { left, top, tones, digit } = part;
     const img = tones[Math.round(6 * this.joints[digit].flex)];
     for (let i = 0; i < grid.length; i++) {
       this.digitPoint(grid[i][0], grid[i][1], digit, this.q);
@@ -781,7 +813,7 @@ export class OverheadHand implements ProjectableHand {
       for (const i of [a, b, c]) {
         const dx = out[i] - cx;
         const dy = out[i + 1] - cy;
-        const add = 0.54 / Math.max(1, Math.hypot(dx, dy));
+        const add = 0.56 / Math.max(1, Math.hypot(dx, dy));
         if (i === a) ctx.moveTo(out[i] + dx * add, out[i + 1] + dy * add);
         else ctx.lineTo(out[i] + dx * add, out[i + 1] + dy * add);
       }
@@ -801,122 +833,101 @@ export class OverheadHand implements ProjectableHand {
 
   private drawDigits(ctx: CanvasRenderingContext2D): void {
     for (const part of this.parts) {
-      this.drawDigitPart(ctx, part);
+      this.drawDigitMesh(ctx, part, part.grid, part.triangles, part.out);
     }
   }
 
-  /** 移动端快速模式开关：食/中/无名/小指用单次仿射，拇指保留平滑网格衔接手掌，掌臂走 3×4 粗网格。 */
+  /** 移动端快速模式开关：预分配低面数铰链手指网格 + 3×3 掌臂网格，兼顾自然指节弯曲与超低裁切数。 */
   fastMode = false;
+  private readonly palmFastCols = [0, 320, 640, ART_WIDTH] as const;
+  private readonly palmFastPts = new Float64Array(2 * 4 * 4);
+  private readonly palmFastRowsArt = [270, 520, 840, ART_HEIGHT] as const;
+  private readonly palmFastRowsRest = [0, 520, 840, ART_HEIGHT] as const;
 
   private drawDigitsFast(ctx: CanvasRenderingContext2D): void {
     for (const part of this.parts) {
-      if (part.digit === 4) {
-        this.drawDigitPart(ctx, part);
-        continue;
-      }
-      const f = this.fingers[part.digit];
-      const root = f.m;
-      const tip = f.tip;
-      const u = tip[0] - root[0];
-      const v = tip[1] - root[1];
-      const s = -f.ay * 40;
-      const t = f.ax * 40;
-      const det = u * t - v * s;
-      if (Math.abs(det) < 1e-4) continue;
-      this.digitPoint(root[0], root[1], part.digit, this.q);
-      this.point(this.q[0], this.q[1], this.q);
-      const x = this.q[0];
-      const y = this.q[1];
-      this.digitPoint(tip[0], tip[1], part.digit, this.q);
-      this.point(this.q[0], this.q[1], this.q);
-      const X = this.q[0] - x;
-      const Y = this.q[1] - y;
-      this.digitPoint(root[0] + s, root[1] + t, part.digit, this.q);
-      this.point(this.q[0], this.q[1], this.q);
-      const Z = this.q[0] - x;
-      const W = this.q[1] - y;
-      const m = (X * t - Z * v) / det;
-      const n = (Y * t - W * v) / det;
-      const o = (Z * u - X * s) / det;
-      const d = (W * u - Y * s) / det;
-      const img = part.tones[Math.round(6 * this.joints[part.digit].flex)];
-      ctx.save();
-      ctx.transform(m, n, o, d, x - m * root[0] - o * root[1], y - n * root[0] - d * root[1]);
-      ctx.drawImage(img, part.left, part.top);
-      ctx.restore();
+      this.drawDigitMesh(ctx, part, part.fastGrid, part.fastTriangles, part.fastOut);
     }
   }
 
+  private drawPalmFastTri(
+    ctx: CanvasRenderingContext2D,
+    texture: LoadedPhoto,
+    cols: readonly number[],
+    rows: readonly number[],
+    nxF: number,
+    ia: number,
+    ib: number,
+    ic: number,
+    srcX: number,
+    srcY: number,
+    srcW: number,
+    srcH: number
+  ): void {
+    const pts = this.palmFastPts;
+    const i = ia * 2;
+    const j = ib * 2;
+    const k = ic * 2;
+    const x = cols[ia % nxF];
+    const y = rows[(ia / nxF) | 0];
+    const u = cols[ib % nxF] - x;
+    const v = rows[(ib / nxF) | 0] - y;
+    const s = cols[ic % nxF] - x;
+    const t = rows[(ic / nxF) | 0] - y;
+    const det = u * t - v * s;
+    if (Math.abs(det) < 1e-4) return;
+    const X = pts[j] - pts[i];
+    const Y = pts[j + 1] - pts[i + 1];
+    const Z = pts[k] - pts[i];
+    const W = pts[k + 1] - pts[i + 1];
+    const m = (X * t - Z * v) / det;
+    const n = (Y * t - W * v) / det;
+    const b = (Z * u - X * s) / det;
+    const d = (W * u - Y * s) / det;
+    const cx = (pts[i] + pts[j] + pts[k]) / 3;
+    const cy = (pts[i + 1] + pts[j + 1] + pts[k + 1]) / 3;
+    ctx.save();
+    ctx.beginPath();
+    for (const h of [i, j, k]) {
+      const ex = pts[h] - cx;
+      const ey = pts[h + 1] - cy;
+      const over = 0.72 / Math.max(1, Math.hypot(ex, ey));
+      const px = pts[h] + ex * over;
+      const py = pts[h + 1] + ey * over;
+      if (h === i) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.clip();
+    ctx.transform(m, n, b, d, pts[i] - m * x - b * y, pts[i + 1] - n * x - d * y);
+    ctx.drawImage(texture, srcX, srcY, srcW, srcH, srcX, srcY, srcW, srcH);
+    ctx.restore();
+  }
+
   private drawPalmFast(ctx: CanvasRenderingContext2D, texture: LoadedPhoto): void {
-    // 粗网格（3×4 块）复用精确的 this.point() 腕部平滑弯曲，既完全消除接缝又减少 90% 以上裁切
-    const cols = [0, 320, 640, ART_WIDTH];
-    const rows = [this.articulated ? 270 : 0, 520, 790, 1160, ART_HEIGHT];
+    const cols = this.palmFastCols;
+    const rows = this.articulated ? this.palmFastRowsArt : this.palmFastRowsRest;
     const nxF = cols.length;
     const nyF = rows.length;
-    const pts = new Float64Array(2 * nxF * nyF);
     for (let r = 0; r < nyF; r++) {
       for (let c = 0; c < nxF; c++) {
-        this.point(cols[c], rows[r], pts, 2 * (r * nxF + c));
+        this.point(cols[c], rows[r], this.palmFastPts, 2 * (r * nxF + c));
       }
     }
-    const drawTri = (
-      ia: number,
-      ib: number,
-      ic: number,
-      src: readonly [number, number, number, number]
-    ): void => {
-      const i = ia * 2;
-      const j = ib * 2;
-      const k = ic * 2;
-      const x = cols[ia % nxF];
-      const y = rows[Math.floor(ia / nxF)];
-      const u = cols[ib % nxF] - x;
-      const v = rows[Math.floor(ib / nxF)] - y;
-      const s = cols[ic % nxF] - x;
-      const t = rows[Math.floor(ic / nxF)] - y;
-      const det = u * t - v * s;
-      if (Math.abs(det) < 1e-4) return;
-      const X = pts[j] - pts[i];
-      const Y = pts[j + 1] - pts[i + 1];
-      const Z = pts[k] - pts[i];
-      const W = pts[k + 1] - pts[i + 1];
-      const m = (X * t - Z * v) / det;
-      const n = (Y * t - W * v) / det;
-      const b = (Z * u - X * s) / det;
-      const d = (W * u - Y * s) / det;
-      const cx = (pts[i] + pts[j] + pts[k]) / 3;
-      const cy = (pts[i + 1] + pts[j + 1] + pts[k + 1]) / 3;
-      ctx.save();
-      ctx.beginPath();
-      for (const h of [i, j, k]) {
-        const ex = pts[h] - cx;
-        const ey = pts[h + 1] - cy;
-        const over = 0.72 / Math.max(1, Math.hypot(ex, ey));
-        const px = pts[h] + ex * over;
-        const py = pts[h + 1] + ey * over;
-        if (h === i) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-      ctx.clip();
-      ctx.transform(m, n, b, d, pts[i] - m * x - b * y, pts[i + 1] - n * x - d * y);
-      ctx.drawImage(texture, src[0], src[1], src[2], src[3], src[0], src[1], src[2], src[3]);
-      ctx.restore();
-    };
 
     for (let r = 0; r < nyF - 1; r++) {
       for (let c = 0; c < nxF - 1; c++) {
-        // 右上角与左下角空白区域跳过
         if (r === 0 && c === 2) continue;
-        if (r >= 2 && c === 0) continue;
+        if (r === 2 && c === 0) continue;
         const left = Math.max(0, cols[c] - 4);
         const top = Math.max(0, rows[r] - 4);
         const right = Math.min(ART_WIDTH, cols[c + 1] + 4);
         const bottom = Math.min(ART_HEIGHT, rows[r + 1] + 4);
-        const box: readonly [number, number, number, number] = [left, top, right - left, bottom - top];
+        const srcW = right - left;
+        const srcH = bottom - top;
         const i = r * nxF + c;
-        drawTri(i, i + 1, i + nxF, box);
-        drawTri(i + nxF, i + 1, i + nxF + 1, box);
+        this.drawPalmFastTri(ctx, texture, cols, rows, nxF, i, i + 1, i + nxF, left, top, srcW, srcH);
+        this.drawPalmFastTri(ctx, texture, cols, rows, nxF, i + nxF, i + 1, i + nxF + 1, left, top, srcW, srcH);
       }
     }
   }
