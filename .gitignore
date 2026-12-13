@@ -47,6 +47,7 @@ next-env.d.ts
 
 # Local temp files
 temp/
+.cloudflare/
 
 # Machine-specific local agent rules and hooks
 .agents/rules/

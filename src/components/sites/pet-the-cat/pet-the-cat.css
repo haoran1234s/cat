@@ -374,6 +374,14 @@ button:focus-visible,
   text-decoration-color: currentColor;
 }
 
+.visit-stats {
+  display: inline-block;
+  padding: 5px 4px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.86;
+  white-space: nowrap;
+}
+
 #viewer:fullscreen,
 #viewer.is-full {
   display: flex;

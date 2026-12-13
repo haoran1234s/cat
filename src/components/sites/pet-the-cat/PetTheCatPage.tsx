@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useRef, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { CAT_BREEDS } from "./data/cats";
+import { CatAnalyticsTracker, type VisitStats } from "./engine/analytics";
 import { PetTheCatSimulator } from "./engine/simulatorController";
 import type { ToyId } from "./engine/types";
 import { PetTheCatIcons } from "./PetTheCatIcons";
@@ -52,6 +53,7 @@ export function PetTheCatPage() {
   const noticeRef = useRef<HTMLParagraphElement>(null);
   const choicesGroupRef = useRef<HTMLDivElement>(null);
   const toyboxRef = useRef<HTMLDivElement>(null);
+  const [visitStats, setVisitStats] = useState<VisitStats | null>(null);
 
   useEffect(() => {
     const viewer = viewerRef.current;
@@ -95,6 +97,10 @@ export function PetTheCatPage() {
       toybox.querySelectorAll<HTMLButtonElement>("button[data-toy]")
     );
 
+    const tracker = new CatAnalyticsTracker((stats) => {
+      setVisitStats(stats);
+    });
+
     const simulator = new PetTheCatSimulator({
       viewer,
       stage,
@@ -110,9 +116,12 @@ export function PetTheCatPage() {
       notice,
       choiceButtons,
       toyButtons,
+      onCatChange: (catId) => tracker.recordCat(catId),
+      onToyChange: (toy) => tracker.recordToy(toy),
     });
 
     return () => {
+      tracker.destroy();
       simulator.destroy();
     };
   }, []);
@@ -321,6 +330,16 @@ export function PetTheCatPage() {
             >
               @zubububu
             </a>
+            {visitStats ? (
+              <span
+                className="visit-stats"
+                aria-label={`独立访客 ${visitStats.uv} 人，总浏览 ${visitStats.pv} 次`}
+                title={`今日 UV ${visitStats.todayUv} · 今日 PV ${visitStats.todayPv}`}
+              >
+                <span aria-hidden="true"> | </span>
+                UV {visitStats.uv.toLocaleString("en-US")} · PV {visitStats.pv.toLocaleString("en-US")}
+              </span>
+            ) : null}
           </nav>
         </footer>
 

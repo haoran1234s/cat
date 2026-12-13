@@ -81,6 +81,8 @@ export interface SimulatorElements {
   notice: HTMLParagraphElement;
   choiceButtons: HTMLButtonElement[];
   toyButtons: HTMLButtonElement[];
+  onCatChange?: (catId: CatId) => void;
+  onToyChange?: (toy: ToyId) => void;
 }
 
 function clamp(n: number, a = 0, b = 1): number {
@@ -414,6 +416,7 @@ export class PetTheCatSimulator {
       btn.setAttribute("aria-pressed", String(btn.dataset.toy === tool));
     }
     this.el.notice.textContent = TOY_LABELS[tool];
+    this.el.onToyChange?.(tool);
     tapHaptic(6);
 
     this.pendingPointer = null;
@@ -915,6 +918,7 @@ export class PetTheCatSimulator {
         b.setAttribute("aria-pressed", String(b.dataset.cat === id));
       }
       this.el.notice.textContent = `${CAT_LABEL_MAP[id]}を選択`;
+      this.el.onCatChange?.(id);
       this.el.retry.hidden = true;
     } catch {
       if (!this.disposed && ticket === this.request) {
